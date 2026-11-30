@@ -1,0 +1,33 @@
+{
+  "name": "llmproxy",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "白嫖模型汇聚代理：13 个免费渠道配成一张有序模型列表，按轮询调用，带配置页",
+  "bin": {
+    "llmproxy": "./bin/llmproxy.mjs"
+  },
+  "exports": {
+    ".": "./lib/runtime.js",
+    "./poller": "./lib/poller.js",
+    "./settings": "./lib/settings.js",
+    "./server": "./lib/server.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "serve": "node bin/llmproxy.mjs serve",
+    "status": "node bin/llmproxy.mjs status",
+    "list": "node bin/llmproxy.mjs list",
+    "ask": "node bin/llmproxy.mjs ask",
+    "key": "node bin/llmproxy.mjs key",
+    "import-credentials": "node bin/llmproxy.mjs import-credentials",
+    "test": "node test/poller.test.mjs && node test/login.test.mjs && node test/channels.test.mjs && node test/fold-state.test.mjs && node test/credits.test.mjs && node test/count-sync.test.mjs && node test/layout.test.mjs && node test/channel-scope.test.mjs && node test/contract.test.mjs && node test/checkin.test.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "smoke:load": "node scripts/smoke-load.mjs",
+    "smoke:apply": "node scripts/smoke-apply.mjs"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmproxy 配置</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>llmproxy</h1>
+  <div id="status" class="status">正在连接…</div>
+</header>
+
+<!--
+  环境信息条：数据目录与账号数。两套数据目录并存时，这是唯一能当场看出问题的地方。
+-->
+<div id="env-bar" class="env-bar hidden"></div>
+
+<!--
+  布局：主区（汇聚列表）占满剩余空间，右侧是固定宽度的渠道栏。
+  渠道栏的内容是「看一眼就够」的参考信息（有哪些渠道、几个账号、余额多少），
+  配列表时用余光就能扫到，不需要把它做大。
+-->
+<div class="layout">
+
+  <!-- ══════════════ 主区：汇聚点 ══════════════ -->
+  <main id="panel-list" class="pane pane-main">
+    <div class="pane-head">
+      <h2>汇聚点</h2>
+      <span id="entry-count" class="badge">0</span>
+    </div>
+    <p class="hint">
+      一个汇聚点 = 一个对外暴露的<b>模型名</b>，背后是一组会被自动轮询的免费模型。
+      所有汇聚点共用下头这一套 BaseUrl 与 API Key，靠请求里的 <code>model</code> 区分。
+    </p>
+
+    <!--
+      统一接入信息：所有汇聚点共用一把 key、一个地址。
+      放在最上面，因为用户配客户端时只需要复制这几行。
+      「重置 Key」由 JS 追加到 API Key 那一行的行尾（与「复制」对齐），
+      而不是单独占一行——它只作用于 key，放在行尾语义最清楚。
+    -->
+    <div id="connect-card" class="connect-card">
+      <div class="connect-card-head">
+        <b>接入信息</b>
+        <span class="connect-card-note">所有汇聚点共用；<code>model</code> 填下面卡片的 ID</span>
+      </div>
+      <div id="connect-fields" class="connect-fields"></div>
+    </div>
+
+    <div id="entries" class="entries"></div>
+
+    <!-- 新建入口放在列表**下面**：列表是常看的，新建是偶尔做的 -->
+    <details class="fold new-aggregate">
+      <summary>新建汇聚点</summary>
+      <div class="fold-body">
+        <label>ID（就是 model id，客户端填这个）
+          <input id="new-id" placeholder="fast" autocomplete="off">
+        </label>
+        <label>名称（只用于显示，可以留空）
+          <input id="new-name" placeholder="留空则与 ID 相同" autocomplete="off">
+        </label>
+        <label>第一个模型（之后可以再加）
+          <select id="new-model" class="wide">
+            <option value="">载入中…</option>
+          </select>
+        </label>
+        <button id="add-entry" type="button" class="primary">创建</button>
+        <p class="hint" id="add-hint"></p>
+      </div>
+    </details>
+  </main>
+
+  <!-- ══════════════ 右侧：白嫖渠道（固定宽度）══════════════ -->
+  <aside id="panel-channels" class="pane pane-side">
+    <div class="pane-head">
+      <h2>白嫖渠道</h2>
+    </div>
+    <p class="hint">
+      点「添加账号」走渠道授权页；点「▸模型」查看并开关该渠道的模型。
+    </p>
+
+    <!--
+      签到栏：白嫖模型的额度每天发一次，不领就作废。这里一次性把所有支持签到的
+      渠道领掉，并显示上次结果——「为什么只跑了 8 个」必须能解释（有些不支持签到）。
+    -->
+    <div class="checkin-bar">
+      <div class="checkin-row">
+        <label class="checkin-toggle" title="每天自动把所有支持签到的渠道领一遍">
+          <input id="checkin-auto" type="checkbox" checked>
+          <span class="checkin-slider" aria-hidden="true"></span>
+          <span class="checkin-text">每日自动签到</span>
+        </label>
+        <span id="checkin-status" class="checkin-status">读取中…</span>
+        <button id="checkin-run" type="button" class="primary small">一键签到全部</button>
+      </div>
+      <p id="checkin-result" class="checkin-result"></p>
+    </div>
+
+    <div id="channels" class="channels"></div>
+  </aside>
+
+</div>
+
+<!-- ══════════════ 弹窗 ══════════════ -->
+<!--
+  刻意不用 window.prompt() / confirm()：它们在嵌入式浏览器里会被直接禁用，
+  表现为页面只显示一句 "prompt() is not supported."。这个页面第一次就是这样挂的。
+-->
+<div id="modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <h3 id="modal-title">标题</h3>
+    <p id="modal-text" class="modal-text"></p>
+    <input id="modal-input" type="text" autocomplete="off" spellcheck="false">
+    <div class="modal-actions">
+      <button id="modal-cancel" class="ghost" type="button">取消</button>
+      <button id="modal-ok" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

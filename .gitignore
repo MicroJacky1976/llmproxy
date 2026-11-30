@@ -1,0 +1,43 @@
+# ── 推送凭据：只用一次，绝不提交 ──────────────────────────────────────────────
+.git-token
+.askpass.cmd
+
+# ── 数据目录：含真实账号令牌，绝不提交 ────────────────────────────────────────
+#
+# `.data/` 里是 17 个渠道的真实 access/refresh token、CodeArts 的
+# secret_access_key、各家的 machine_id 等。提交它等于把账号交出去。
+# 默认数据目录 `~/.llmproxy/` 同样排除。
+.data/
+.llmproxy/
+.tmp-*/
+
+# 凭据与运行时状态的散落副本（防止被挪到别处后误提交）
+credentials.json
+observations.json
+checkin.json
+auth.json
+api-key
+
+# 日志
+*.log
+*.err
+*.out
+
+# ── 本地工具产物 ──────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+.dsh-acl-reports/
+.memsearch/
+
+# ── 依赖与编辑器 ──────────────────────────────────────────────────────────────
+node_modules/
+package-lock.json
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ── 一次性排查脚本 ────────────────────────────────────────────────────────────
+.tmp-*.py
+.tmp-*.cjs
+.tmp-*.js

@@ -1,0 +1,1206 @@
+/**
+ * 配置页样式。
+ *
+ * ## 视觉规格来自 dsh-our-free-model
+ *
+ * 渠道卡的观感是照 OFM 的 `.ofm_chan` 那一套做的，关键点：
+ *
+ * - 卡片 16px 圆角、顶部 2px 主色渐变高光条（`::before`）、hover 上浮 3px + 双层阴影
+ * - 38px 圆角 logo，150deg 渐变（主色 → 主色压暗），白色字母，hover 轻微旋转放大
+ * - 三种状态由 `data-state` 驱动顶条颜色：`on`（主色）/ `idle`（琥珀）/ `off`（灰）
+ * - 账号行是独立小卡（11px 圆角 + 边框），待登录用虚线边框
+ *
+ * ## 一个必须处理的差异：主题变量
+ *
+ * OFM 的样式全部引用 `var(--dsw-alias-*)`——那是 DSH 外壳注入的主题变量。
+ * 这个页面脱离 DSH 独立运行，那些变量**一个都不存在**，直接复制会让所有颜色
+ * 变成浏览器默认值（结果是一片黑字白底）。
+ *
+ * 因此这里在 `:root` 里定义了本项目的变量（`--bg` / `--panel` / `--line` …），
+ * 并把 OFM 的用法逐个映射过来。`color-mix()` 得以保留，现代浏览器都支持。
+ *
+ * @module ui/app.css
+ */
+
+:root {
+  --bg: #14161a;
+  --panel: #1b1e24;
+  --panel-2: #22262e;
+  --line: #2e333d;
+  --line-2: #3a404c;
+  --text: #e6e8ec;
+  --muted: #8b93a1;
+  --muted-2: #6b7280;
+  --accent: #5b9cf8;
+  --ok: #46c07a;
+  --warn: #e0a032;
+  --error: #e05c5c;
+  --radius: 8px;
+  --radius-card: 16px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+/* ── 顶栏 ──────────────────────────────────────────────────────────────────── */
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+header h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.2px; }
+
+.status {
+  flex: 1;
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status.ok { color: var(--ok); }
+.status.error { color: var(--error); }
+
+nav {
+  display: none;
+}
+
+/*
+ * `--top-height` 由 app.js 的 `syncLayoutHeight()` 按实测值写入。
+ * 默认 0 是刻意的：写死一个猜测值（例如 104px）会在环境条出现时把底部裁掉一截，
+ * 而 0 只是让首屏多滚动一点点——两种错法里这个更容易发现、也更不碍事。
+ *
+ * 列宽：主区（汇聚列表）吃掉全部剩余空间，渠道栏在右侧固定 675px。
+ * 固定而不是按比例，是因为渠道卡的内容宽度基本恒定（logo + 名字 + 统计 + 按钮），
+ * 按比例分会让它在宽屏上被拉得很空、窄屏上又挤到换行。
+ *
+ * 宽度是逐步试出来的：360 → 540 → 675。每一次都因为前一个宽度下账号行会换行
+ * （「名字 + 状态 + 两个徽章 + 四个按钮」排不进一行）。675px 下多数渠道能一行放下。
+ */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-width, 675px);
+  gap: 0;
+  height: calc(100vh - var(--top-height, 0px));
+  align-items: stretch;
+}
+
+@media (max-width: 900px) {
+  /* 窄屏退化为上下堆叠：主区在上，渠道栏在下并恢复自适应宽度 */
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .pane { max-height: none; }
+  .pane-side { border-left: none; border-top: 1px solid var(--line); }
+}
+
+.pane {
+  overflow-y: auto;
+  padding: 16px 18px 28px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.pane::-webkit-scrollbar { width: 10px; }
+.pane::-webkit-scrollbar-track { background: transparent; }
+.pane::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 5px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.pane::-webkit-scrollbar-thumb:hover { background: var(--muted-2); background-clip: content-box; }
+
+/* 主区内边距稍大：它是主要工作面 */
+.pane-main { padding: 18px 24px 32px; }
+
+/*
+ * 右侧渠道栏：固定宽度、略暗的背景、左侧一条分隔线。
+ * 背景稍暗是为了让它在视觉上「退后一层」——它是参考信息，不是主工作区。
+ */
+.pane-side {
+  width: var(--side-width, 675px);
+  border-left: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 45%, transparent);
+  padding: 16px 16px 28px;
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.pane-head h2 { margin: 0; font-size: 14px; font-weight: 620; }
+
+/* <details> 折叠块：添加条目 / 轮询策略默认收起，把版面留给条目列表 */
+.fold {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.fold > summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  list-style: none;
+  user-select: none;
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before {
+  content: "▶";
+  display: inline-block;
+  font-size: 8px;
+  margin-right: 7px;
+  transition: transform .18s ease;
+}
+.fold[open] > summary::before { transform: rotate(90deg); }
+.fold > summary:hover { color: var(--text); }
+.fold[open] > summary { border-bottom: 1px solid var(--line); color: var(--text); }
+
+.fold-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fold-body label { width: 100%; }
+.fold-body input, .fold-body select { width: 100%; min-width: 0; }
+.fold-body select.wide { min-width: 0; }
+.fold-body button { align-self: flex-start; }
+
+section { margin-bottom: 24px; }
+
+h2 { font-size: 14px; font-weight: 620; margin: 0 0 10px; }
+
+.hint { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+.hint code {
+  background: var(--panel-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+input, select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  min-width: 160px;
+  transition: border-color .14s ease;
+}
+select.wide { min-width: 320px; }
+input:focus, select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.unit { font-size: 12px; color: var(--muted); }
+
+/* ── 按钮（对齐 OFM 的 .ofm_btn 层级）───────────────────────────────────────── */
+
+button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 580;
+  padding: 6px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--panel-2) 84%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease, transform .1s ease;
+}
+button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line-2));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel-2));
+}
+button:active:not(:disabled) { transform: scale(.985); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+
+/* 主按钮：渐变底 + 深色字，与 OFM 的 primary 一致 */
+button.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 70%, #000);
+  color: #0b1220;
+  font-weight: 650;
+}
+button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 88%, #000));
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+button.ghost:hover:not(:disabled) {
+  background: var(--panel-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+button.small { padding: 4px 10px; font-size: 11.5px; }
+button.danger { color: var(--error); }
+button.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--error) 60%, var(--line-2)); }
+button.hidden { display: none; }
+
+.badge {
+  display: inline-block;
+  background: var(--panel-2);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+/* ── 渠道卡（照 OFM 的 .ofm_chan）───────────────────────────────────────────── */
+
+.channels { display: flex; flex-direction: column; gap: 12px; }
+
+/* ── 签到栏 ───────────────────────────────────────────────────────────────── */
+
+/*
+ * 白嫖渠道的额度每天发一次，不领就作废。签到栏放在渠道列表**上方**，
+ * 因为它是「先领再用」的第一步动作，比逐张卡片更有全局性。
+ */
+.checkin-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.checkin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 开关：原生 checkbox 隐藏，用滑块表达状态（与 OFM 的观感一致） */
+.checkin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  flex: none;
+  user-select: none;
+}
+.checkin-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.checkin-slider {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  background: var(--line-2);
+  transition: background .16s ease;
+  flex: none;
+}
+.checkin-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform .16s ease;
+}
+.checkin-toggle input:checked + .checkin-slider { background: var(--accent); }
+.checkin-toggle input:checked + .checkin-slider::after { transform: translateX(15px); }
+/* 键盘可达性：焦点在原生 input 上时给滑块一个描边 */
+.checkin-toggle input:focus-visible + .checkin-slider {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+.checkin-text { font-size: 11.5px; color: var(--text); }
+
+/* 今日状态：三种颜色区分「已签 / 未签 / 已关闭」 */
+.checkin-status {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.checkin-status.ok { color: var(--ok); }
+.checkin-status.pending { color: var(--warn); }
+.checkin-status.off { color: var(--muted-2); }
+
+/* 「一键签到全部」推到右端 */
+.checkin-bar .primary.small { margin-left: auto; }
+
+.checkin-result {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--muted-2);
+  line-height: 1.5;
+}
+
+/*
+ * 卡片是**紧凑四行**结构：头部 / 描述 / 统计 / 操作，折叠区按需展开。
+ * OFM 一张卡收起时约 150px，14 个渠道能一屏扫完——这是它与我第一版
+ * （头带按钮 + 全部展开，一个渠道就占满屏幕）最大的差别。
+ */
+.channel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px 17px 15px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+  overflow: hidden;
+}
+
+/* 顶部高光条：用渠道主色，OFM 那张卡最显著的视觉特征 */
+.channel::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--chan-accent, var(--accent)), transparent 78%);
+  opacity: .95;
+}
+
+.channel:hover {
+  transform: translateY(-3px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 18px 40px rgb(0 0 0 / 18%);
+  border-color: color-mix(in srgb, var(--chan-accent, var(--accent)) 55%, transparent);
+}
+
+/* 状态：接入（主色）/ 空闲（琥珀）/ 关闭（灰） */
+.channel[data-state="on"] {
+  border-color: color-mix(in srgb, var(--chan-accent, var(--accent)) 34%, var(--line-2));
+}
+.channel[data-state="idle"]::before {
+  background: linear-gradient(90deg, var(--warn), transparent);
+  opacity: .65;
+}
+.channel[data-state="off"]::before {
+  background: linear-gradient(90deg, var(--muted-2), transparent);
+  opacity: .5;
+}
+.channel[data-state="off"] { opacity: .62; }
+
+/*
+ * 侧栏宽 675px，比最早的 360px 宽松，所以卡片元素可以恢复接近原本的尺寸。
+ * 但仍比主区小一号——它是参考信息，不该和主工作面抢视觉重量。
+ */
+.channel { padding: 14px 15px 13px; gap: 9px; }
+
+/* 1. 头部：logo + 名字/厂商 + 状态点 */
+.channel-head { display: flex; align-items: center; gap: 10px; }
+
+.channel-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-weight: 800;
+  font-size: 12px;
+  color: #fff;
+  letter-spacing: -.3px;
+  background: linear-gradient(150deg, var(--chan-accent, var(--accent)),
+    color-mix(in srgb, var(--chan-accent, var(--accent)) 52%, #101828));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+  transition: transform .35s cubic-bezier(.34, 1.56, .64, 1);
+}
+.channel:hover .channel-logo { transform: scale(1.06) rotate(-3deg); }
+
+.channel-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.channel-ident b {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -.1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-ident span {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 状态点：一枚小圆点 + 文字，靠右 */
+.channel-state {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+}
+.channel-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted-2);
+  flex: none;
+}
+.channel-dot.ok { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 20%, transparent); }
+.channel-dot.err { background: var(--error); }
+
+/* 2. 描述行：限两行，避免长文案把卡片撑高（675px 下多数渠道一行就够） */
+.channel-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 3. 统计行：横排（675px 下三项通常一行放得下，必要时自动换行） */
+.channel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.channel-meta b { color: var(--text); font-weight: 620; }
+.channel-meta .warn-text b { color: var(--warn); }
+.channel-meta .credit-total b { color: var(--ok); }
+
+/* 4. 操作行：675px 下五个按钮基本一行放得下，仍留换行余地 */
+.channel-acts { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+
+/* 侧栏按钮比主区小一号，但不必像 360px 时那么紧 */
+.pane-side button { font-size: 12px; padding: 5px 12px; }
+.pane-side button.small { font-size: 11.5px; padding: 4px 10px; }
+
+/* 折叠开关：一个旋转的三角 + 标签（OFM 的 .ofm_foldtoggle） */
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  padding: 4px 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color .12s ease, background .12s ease;
+}
+.fold-toggle:hover:not(:disabled) { color: var(--text); background: var(--panel-2); }
+.fold-toggle[data-open="true"] { color: var(--accent); }
+.fold-arrow { font-size: 8px; line-height: 1; transition: transform .18s ease; }
+
+/* 5. 折叠区：虚线分隔（OFM 的 .ofm_chanfold） */
+.channel-fold {
+  border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.channel-fold.hidden { display: none; }
+
+/* 登录等待条 */
+.channel-login {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  font-size: 12px;
+  color: var(--text);
+}
+.channel-login.hidden { display: none; }
+.channel-login a { color: var(--accent); text-decoration: underline; }
+.channel-login .muted { color: var(--muted); margin-left: auto; }
+
+/* ── 账号行（照 OFM 的 .ofm_acct）──────────────────────────────────────────── */
+
+.account-list { display: flex; flex-direction: column; gap: 6px; }
+
+.account-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  background: color-mix(in srgb, var(--panel-2) 62%, transparent);
+  transition: border-color .14s ease, background .14s ease;
+}
+.account-row:hover {
+  border-color: var(--line-2);
+  background: color-mix(in srgb, var(--panel-2) 88%, transparent);
+}
+.account-row.off { opacity: .5; }
+/* 待登录账号：虚线边框，OFM 用同一个记号 */
+.account-row.pending { border-style: dashed; }
+
+/*
+ * 侧栏专属（675px）：账号行的目标是**一行放下**。
+ *
+ * 结构是「名字 · 状态·到期 [今日已领] [剩余积分] → 四个按钮」。
+ * 675px 下这些加起来约 640px（名字 180 + meta 110 + 两个徽章各 100 + 按钮组 210
+ * + 间距），刚好排得下。所以这里不再强制换行，也不给账号名设过小的上限——
+ * 之前设 180px 是为了在 540px 里省空间，现在放宽到 220px，长昵称能显示全。
+ */
+.pane-side .account-row { gap: 9px; padding: 8px 11px; }
+.pane-side .account-name { max-width: 220px; }
+.pane-side .account-meta { font-size: 11px; }
+.pane-side .account-acts { gap: 5px; }
+.pane-side .credit-badge { font-size: 11px; padding: 2px 9px; }
+
+.account-name {
+  font-weight: 600;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+.account-meta { font-size: 10.5px; color: var(--muted-2); white-space: nowrap; }
+.account-acts { margin-left: auto; display: flex; gap: 5px; flex-wrap: wrap; }
+
+/*
+ * 积分徽章（OFM 的 .ofm_creditbadge）。
+ *
+ * 两种语义用颜色区分：
+ *   .today  —— 「今日已领 100」：琥珀色，是「已经发生的领取」
+ *   默认    —— 「剩余积分 1.3K」：绿色，是「还剩下多少」
+ *   .off    —— 「余额不可用」：灰色
+ * 这个区分很重要：两个都是积分数字，不做颜色区分的话一眼看不出哪个是余额。
+ */
+.credit-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--ok) 92%, var(--text));
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ok) 42%, transparent);
+}
+.credit-badge.today {
+  color: color-mix(in srgb, var(--warn) 92%, var(--text));
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 44%, transparent);
+}
+.credit-badge.off {
+  color: var(--muted-2);
+  background: color-mix(in srgb, var(--muted-2) 12%, transparent);
+  border-color: color-mix(in srgb, var(--muted-2) 30%, transparent);
+  font-weight: 500;
+}
+
+/* ── 模型区（照 OFM 的 .ofm_chanfold > .ofm_modellist）────────────────────── */
+
+/*
+ * 工具行：左侧「已开启 24/24」，右侧两个批量按钮。
+ * 关键是它**在模型区内部**——上一版把批量按钮放在卡片操作行、与折叠开关并排，
+ * 两者都用「显示/隐藏」措辞，结果被当成折叠功能误点。位置比措辞更能表达语义。
+ */
+.model-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+.model-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.model-count b { color: var(--text); }
+.model-count.warn-text { color: var(--warn); }
+
+/*
+ * 列表限高滚动。WorkBuddy 有 40 个模型，全展开会把一个渠道撑到几屏。
+ * 675px 下模型行可以恢复原本的宽松尺寸。
+ */
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+  /* 滚动条与深色主题一致；Firefox 用 scrollbar-* */
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.model-list::-webkit-scrollbar { width: 10px; }
+.model-list::-webkit-scrollbar-track { background: transparent; }
+.model-list::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 5px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.model-list::-webkit-scrollbar-thumb:hover { background: var(--muted-2); background-clip: content-box; }
+
+/* 行：名字（可省略）+ 倍率标签 + 行尾动词按钮 */
+.model-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: color-mix(in srgb, var(--panel-2) 46%, transparent);
+  font-size: 12px;
+  color: var(--text);
+  transition: border-color .12s ease, background .12s ease, opacity .12s ease;
+}
+.model-row:hover {
+  border-color: var(--line-2);
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+}
+/* 已关闭：整行压暗，但没有低到看不清名字 */
+.model-row.off { opacity: .48; }
+
+.model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 倍率/免费标签（OFM 的 .ofm_tagpill） */
+.model-tag {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted-2) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--muted-2) 24%, transparent);
+  white-space: nowrap;
+}
+
+/* 行尾开关（OFM 的 .ofm_minibtn）：小号、贴右、动词 */
+.mini-btn {
+  margin-left: auto;
+  flex: none;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color .12s ease, border-color .12s ease, background .12s ease;
+}
+.mini-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--chan-accent, var(--accent)) 55%, var(--line-2));
+  background: color-mix(in srgb, var(--chan-accent, var(--accent)) 10%, transparent);
+}
+.mini-btn:disabled { opacity: .45; cursor: default; }
+/* 「移除」按钮：hover 时才转红，避免整行布满警示色 */
+.mini-btn.danger:hover:not(:disabled) {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 60%, var(--line-2));
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+
+/* ── 积分 ──────────────────────────────────────────────────────────────────── */
+
+.credit-list { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.credit {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ── 汇聚列表（分组）────────────────────────────────────────────────────────── */
+
+.entries { display: flex; flex-direction: column; gap: 8px; }
+
+/*
+ * 一个分组 = 一个对外模型名。
+ *
+ * 结构与渠道卡同一套思路：摘要行常显（ID 是客户端要填的东西，最常看），
+ * 成员列表按需展开。分组数通常远少于渠道数，所以卡片可以比渠道卡更宽松。
+ */
+.group {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  transition: border-color .14s ease;
+}
+.group:hover { border-color: var(--line-2); }
+.group.disabled { opacity: .55; }
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+}
+
+/* 主区比侧栏宽松，分组 ID 用大一号字：它是这个页面最常被读的值 */
+.entry-id {
+  color: var(--accent);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * 汇聚点的「名称 + id」两行。
+ *
+ * 名称是人起的标签，id 是客户端要填的 model 名。名称大、id 小——
+ * 用户扫列表时看名称，要复制时点 id。两者字号拉开差距，
+ * 才不会出现「到底该复制哪一个」的犹豫。
+ */
+.group-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.group-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: -.1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-name.off { color: var(--muted); }
+
+/* id 小一号、等宽、可点击复制 */
+.group-id {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted-2);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 4px;
+  padding: 0 3px;
+  margin-left: -3px;
+  transition: color .12s ease, background .12s ease;
+}
+.group-id:hover { color: var(--accent); background: var(--panel-2); }
+
+.group-count {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.group-count.warn-text { color: var(--warn); }
+
+.group-actions { margin-left: auto; display: flex; gap: 5px; flex: none; }
+
+/*
+ * 统一接入卡：所有汇聚点共用一套 BaseUrl + API Key。
+ *
+ * 之前是每张汇聚点卡片各显示一套，结果是同一地址、十几把 key 铺满屏幕，
+ * 真正要复制的那一行反而要先找到它属于哪个卡片。集中一处之后，
+ * 「复制 BaseUrl → 复制 Key → 在客户端填 model」变成一条直线。
+ */
+.connect-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.connect-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.connect-card-head b { font-size: 12px; color: var(--text); }
+
+.connect-card-note {
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
+
+.connect-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* 「model 填这些之一」——用淡色小字，别抢走 BaseUrl/Key 的注意力 */
+.connect-hint {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  line-height: 1.6;
+}
+.connect-hint code {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--accent);
+}
+
+
+/* 新建入口在列表下方：留一点上边距，避免和最后一张卡粘在一起 */
+.new-aggregate { margin-top: 14px; }
+
+/*
+ * 一行接入信息：标签 | 值 | 复制 | 可选的行尾操作
+ *
+ * 用 Grid 而不是 flex：API Key 那行比 BaseUrl 多一个「重置 Key」。
+ * flex 下多一个按钮会把值框挤窄，两行的输入框右边缘就对不齐了
+ * （实测就是这样：BaseUrl 的框比 API Key 的长一截）。
+ *
+ * Grid 把最后两列定成固定宽度，值框占掉剩下的全部空间——
+ * 于是不管有没有「重置 Key」，两行的值框宽度完全一致，右边缘自然对齐。
+ */
+.connect-row {
+  display: grid;
+  /* 标签 / 值（吃掉剩余） / 复制 / 行尾操作 */
+  grid-template-columns: 64px minmax(0, 1fr) 66px 84px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* 第 4 列的占位：没有行尾操作时留空，保证值框宽度不变 */
+.connect-row-slot { display: block; }
+
+.connect-label {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  text-align: right;
+}
+
+.connect-value {
+  /* 宽度由 Grid 的第 2 列（minmax(0, 1fr)）决定，这里不再用 flex 参与分配 */
+  min-width: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  background: #0f1115;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 遮住的 key：点击可显示，鼠标悬停给出提示 */
+.connect-value.secret {
+  color: var(--muted);
+  cursor: pointer;
+  letter-spacing: .5px;
+}
+.connect-value.secret:hover { color: var(--text); border-color: var(--line-2); }
+
+/* 成员区：虚线分隔，与渠道卡的折叠区一致 */
+.group-body {
+  border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-body.hidden { display: none; }
+
+.member-list { display: flex; flex-direction: column; gap: 4px; }
+
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: color-mix(in srgb, var(--panel-2) 46%, transparent);
+  font-size: 12px;
+  transition: border-color .12s ease, background .12s ease;
+}
+.member-row:hover {
+  border-color: var(--line-2);
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+}
+.member-row.off { opacity: .45; }
+
+/* 序号：轮询顺序，用户据此理解「谁先被用」 */
+.member-order {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  flex: none;
+}
+
+.member-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.member-acts { margin-left: auto; display: flex; gap: 4px; flex: none; }
+
+/*
+ * 成员健康状态徽章。
+ *
+ * 没有它，用户无法判断「为什么突然换了一家」——而这正是粘滞+故障切换
+ * 最容易让人困惑的地方。三种状态各自用不同颜色，一扫就能看清。
+ */
+.health {
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  border: 1px solid;
+}
+
+/* 当前固定在用：绿色 */
+.health.active {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+/* 被挡住：红色，并显示剩余分钟 */
+.health.blocked {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
+  background: color-mix(in srgb, var(--error) 13%, transparent);
+}
+
+/* 可用但未使用：淡色 */
+.health.ready {
+  color: var(--muted-2);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+}
+
+/* 添加成员的工具栏 */
+.group-adder {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.member-select {
+  flex: 1 1 260px;
+  min-width: 0;
+  font-size: 12px;
+  padding: 6px 9px;
+}
+
+/*
+ * 轮询策略行：每个汇聚点自己一行。
+ * 与「添加成员」同处展开区，因为两者都是「这个入口怎么工作」的配置。
+ */
+.policy-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.policy-label {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.policy-select {
+  flex: 1 1 210px;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.policy-attempts {
+  flex: none;
+  width: 58px;
+  font-size: 12px;
+  padding: 5px 8px;
+  text-align: center;
+}
+
+.policy-unit {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+/* ── 环境信息条 ────────────────────────────────────────────────────────────── */
+
+.env-bar {
+  margin: 12px 20px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.env-bar.hidden { display: none; }
+.env-bar.warn { border-color: #6a5320; background: #241f12; }
+.env-bar.error { border-color: #6a2c2c; background: #241414; }
+.env-path { color: var(--muted); }
+.env-path code, .env-problem code {
+  background: #0f1115;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.env-path b { color: var(--text); }
+.env-problem { color: var(--warn); margin-top: 4px; }
+.env-bar.error .env-problem { color: var(--error); }
+
+/* ── 弹窗 ──────────────────────────────────────────────────────────────────── */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .62);
+  display: grid;
+  place-items: center;
+  z-index: 100;
+  padding: 20px;
+}
+.modal-backdrop.hidden { display: none; }
+
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  padding: 20px;
+  width: min(520px, 100%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
+}
+.modal h3 { margin: 0 0 10px; font-size: 15px; font-weight: 620; }
+.modal-text { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.modal-text code {
+  background: #0f1115;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.modal input {
+  width: 100%;
+  font-family: ui-monospace, Consolas, monospace;
+  margin-bottom: 16px;
+}
+.modal input.hidden { display: none; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* ── 其它 ──────────────────────────────────────────────────────────────────── */
+
+.empty { color: var(--muted); font-size: 13px; }
+.empty.error { color: var(--error); }
+
+/* 尊重「减少动效」偏好 */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+  .channel:hover { transform: none; }
+  .channel:hover .channel-logo { transform: none; }
+}
