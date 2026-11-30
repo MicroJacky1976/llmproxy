@@ -1,39 +1,42 @@
 #!/usr/bin/env python3
 """
-访问 llmproxy 汇聚点的端到端测试脚本。
+访问 llmproxy 统一接入点的端到端测试脚本。
 
 零依赖：只用 Python 标准库（urllib / json），不需要 pip install。
 
-## 它测什么
+## 测什么
 
-按「从配置到真实回答」的顺序，逐层验证：
+代理对外只有**一个**接入点：所有汇聚点共用同一个 BaseUrl 与 API Key，
+用请求体的 `model` 区分。脚本按「从配置到真实回答」的顺序逐层验证：
 
-  1. **管理接口**（不鉴权）——配置页读得到的，脚本也读得到
-  2. **汇聚点清单**——/agg/<id>/v1/models 返回该汇聚点自己的模型名
-  3. **鉴权隔离**——正确 key 通过；错误 key 401；拿 A 的 key 打 B 也 401
-  4. **非流式推理**——POST /agg/<id>/v1/chat/completions 拿到完整回答
-  5. **流式推理**——SSE 逐帧到达，以 [DONE] 收尾
-  6. **粘滞与切换**——连发多次请求，确认始终落在同一个成员上（不是轮询）
-  7. **兼容路径**——/v1/* 按 key 反查所属汇聚点
+  1. **管理接口**（不鉴权）——顶层给出统一 baseUrl 与 apiKey
+  2. **版本握手**——服务端 apiVersion 够新，否则说明跑的是旧代码
+  3. **模型清单**——`/v1/models` 用统一 key 能看到全部启用汇聚点
+  4. **鉴权**——清单免鉴权；推理不带 key / 错误 key 一律 401
+  5. **路径兼容**——`/v1/*`、`/models`、`/agg/<id>/v1/*` 三种写法都通
+  6. **非流式推理**——`POST /v1/chat/completions` 拿到完整回答
+  7. **流式推理**——SSE 逐帧到达，以 `[DONE]` 收尾
+  8. **粘滞与切换**——连发多次确认始终落在同一个成员上（不是轮询）
+  9. **签到状态**——只读检查，不触发真实签到
 
-第 4~6 项会**真实消耗免费额度**，默认只跑 1~2 次；用 `--no-inference` 可全部跳过。
+第 6~8 项会**真实消耗免费额度**，用 `--no-inference` 可全部跳过。
 
 ## 用法
 
-    # 自动发现：读第一个启用的汇聚点，用它自己的 key
+    # 自动发现：取第一个启用的汇聚点 + 统一 key
     python test_aggregate.py
 
     # 指定地址与汇聚点
     python test_aggregate.py --base-url http://127.0.0.1:18900 --aggregate fast
 
-    # 加测推理，并连发 3 次确认粘滞
-    python test_aggregate.py --aggregate Mytest --rounds 3
+    # 连发 3 次确认粘滞
+    python test_aggregate.py --aggregate fast --rounds 3
 
     # 只测配置层，不碰推理（不消耗额度）
     python test_aggregate.py --no-inference
 
     # 手工指定 key（覆盖从管理接口读到的值）
-    python test_aggregate.py --aggregate fast --key agg-xxxx
+    python test_aggregate.py --key sk-llmproxy-xxxx
 
 退出码：0 = 全部通过，1 = 有失败项。
 """
@@ -271,7 +274,6 @@ def post_stream(
 
     return status, frames, raw_lines, done
 
-
 # ── 测试步骤 ──────────────────────────────────────────────────────────────────
 
 
@@ -279,7 +281,7 @@ def discover(base: str, results: Results) -> dict[str, Any] | None:
     """
     从管理接口读配置。顺带验证「管理页不鉴权」这个设计。
 
-    返回完整 snapshot（含 aggregates 与各自的 key）。
+    返回完整 snapshot（含顶层统一 baseUrl / apiKey 与 aggregates）。
     """
     section("1. 管理接口（应为免鉴权）")
 
@@ -300,10 +302,23 @@ def discover(base: str, results: Results) -> dict[str, Any] | None:
         results.fail("响应缺少 data 对象")
         return None
 
+    # ── 统一接入点：顶层一把 key、一个地址 ──
+    results.check(
+        data.get("baseUrl") == "/v1",
+        "顶层给出统一的 baseUrl（/v1）",
+        f"实际 {data.get('baseUrl')!r}",
+    )
+    shared_key = data.get("apiKey")
+    results.check(
+        isinstance(shared_key, str) and shared_key.startswith("sk-llmproxy-"),
+        "顶层给出统一的服务级 apiKey（sk-llmproxy-…）",
+        f"实际 {str(shared_key)[:16]!r}",
+    )
+
     aggregates = data.get("aggregates")
     results.check(isinstance(aggregates, list), "data.aggregates 是数组")
 
-    # 策略不该出现在顶层了——它属于每个汇聚点
+    # 策略不该出现在顶层——它属于每个汇聚点
     results.check(
         "strategy" not in data,
         "顶层没有全局 strategy 字段（策略属于汇聚点）",
@@ -315,13 +330,39 @@ def discover(base: str, results: Results) -> dict[str, Any] | None:
     )
 
     if isinstance(aggregates, list) and aggregates:
-        for entry in aggregates[:3]:
+        for entry in aggregates[:5]:
+            # 每个汇聚点都该有 name（缺省时用 id 顶上）
+            results.check(
+                isinstance(entry.get("name"), str) and entry.get("name") != "",
+                f"「{entry.get('id')}」有显示名 name",
+            )
             info(
-                f"{entry.get('id')}: {len(entry.get('members', []))} 个成员 · "
-                f"strategy={entry.get('strategy')} · maxAttempts={entry.get('maxAttempts')}"
+                f"{entry.get('id')}（{entry.get('name')}）: "
+                f"{len(entry.get('members', []))} 个成员 · "
+                f"strategy={entry.get('strategy')} · failover={entry.get('failover')}"
             )
 
     return data
+
+
+def test_api_version(base: str, results: Results) -> None:
+    """
+    检查服务端与管理接口版本一致。
+
+    前后端版本不一致时，新页面调新接口会 404，而错误信息看不出是「没重启」。
+    """
+    section("2. 版本握手")
+    try:
+        payload = get_json(f"{base}/api/admin/overview")
+    except HttpError as error:
+        results.fail(f"GET /api/admin/overview 失败：{error.message()}")
+        return
+    version = (payload.get("data") or {}).get("apiVersion")
+    results.check(
+        isinstance(version, int) and version >= 3,
+        f"服务端 apiVersion = {version}（≥3 才有统一接入点）",
+        "版本过低说明跑的是旧代码，请重启服务",
+    )
 
 
 def pick_aggregate(data: dict[str, Any], wanted: str | None) -> dict[str, Any] | None:
@@ -338,38 +379,47 @@ def pick_aggregate(data: dict[str, Any], wanted: str | None) -> dict[str, Any] |
     return aggregates[0] if aggregates else None
 
 
-def test_models(base: str, aggregate: dict[str, Any], results: Results) -> None:
-    """2. 模型清单：每个汇聚点只广播自己。"""
-    section("2. 汇聚点清单（/v1/models）")
+def test_models(base: str, data: dict[str, Any], aggregate: dict[str, Any], results: Results) -> None:
+    """
+    3. 模型清单。
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
-    url = f"{base}/agg/{aggregate_id}/v1/models"
+    统一接入点下 `/v1/models` 返回**全部**启用的汇聚点——客户端拉一次清单
+    就能看到所有可选模型，换个 `model` 就等于换汇聚点。
+    """
+    section("3. 模型清单（/v1/models）")
 
+    key = data.get("apiKey") or ""
     try:
-        payload = get_json(url, key=key)
+        payload = get_json(f"{base}/v1/models", key=key)
     except HttpError as error:
-        results.fail(f"GET {url} 失败：{error.message()}")
+        results.fail(f"GET /v1/models 失败：{error.message()}")
         return
 
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, list):
-        results.fail("响应缺少 data 数组")
-        return
+    rows = payload.get("data") or []
+    ids = [row.get("id") for row in rows]
+    enabled = [
+        entry.get("id") for entry in (data.get("aggregates") or [])
+        if entry.get("enabled") is not False
+    ]
+    results.check(
+        sorted(ids) == sorted(enabled),
+        f"统一 key 看到全部 {len(enabled)} 个启用汇聚点",
+        f"接口 {ids} vs 配置 {enabled}",
+    )
+    results.check(
+        aggregate["id"] in ids,
+        f"目标「{aggregate['id']}」在清单里",
+    )
+    info(f"清单：{', '.join(str(i) for i in ids)}")
 
-    results.check(len(data) == 1, "只返回这一个汇聚点", f"返回 {len(data)} 条")
-    if data:
-        results.check(
-            data[0].get("id") == aggregate_id,
-            f"模型 id 是 {aggregate_id}",
-            f"实际 {data[0].get('id')!r}",
-        )
-        info(f"模型名 = {data[0].get('id')}")
-
-    # ?detail=1 应带上成员清单
+    # ?detail=1 带上成员清单
     try:
-        detailed = get_json(f"{url}?detail=1", key=key)
-        members = (detailed.get("data") or [{}])[0].get("members")
+        detailed = get_json(f"{base}/v1/models?detail=1", key=key)
+        row = next(
+            (x for x in (detailed.get("data") or []) if x.get("id") == aggregate["id"]),
+            None,
+        )
+        members = (row or {}).get("members")
         results.check(
             isinstance(members, list) and len(members) == len(aggregate.get("members", [])),
             "?detail=1 返回的成员数与配置一致",
@@ -378,37 +428,32 @@ def test_models(base: str, aggregate: dict[str, Any], results: Results) -> None:
         if members:
             info(f"成员 = {', '.join(members)}")
     except HttpError as error:
-        results.fail(f"GET {url}?detail=1 失败：{error.message()}")
+        results.fail(f"GET /v1/models?detail=1 失败：{error.message()}")
 
 
 def test_auth(base: str, data: dict[str, Any], aggregate: dict[str, Any], results: Results) -> None:
-    """3. 鉴权隔离：这是「一个汇聚点一个 key」的核心保证。"""
-    section("3. 鉴权与隔离")
+    """
+    4. 鉴权。
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
-    url = f"{base}/agg/{aggregate_id}/v1/models"
+    统一 key 之后没有「跨汇聚点隔离」这回事了——一把 key 能用所有模型。
+    要验证的是：不带 key / 错误 key 会被拒，正确 key 能进。
+    """
+    section("4. 鉴权")
 
-    # a) 正确 key
-    status, _, _ = request(url, key=key)
-    results.check(status == 200, "正确 key → 200", f"实际 {status}")
-
-    # b) 错误 key —— 注意：显式路径（/agg/<id>/）下清单仍是免鉴权的，
-    #    所以这里不该断言 401，而是断言「仍然能拿到清单」。
-    status, _, _ = request(url, key="agg-definitely-not-a-real-key")
-    results.check(
-        status == 200,
-        "显式路径的清单免鉴权（错误 key 也能拿到）",
-        f"实际 {status}",
-    )
-
-    # c) 推理必须带 key：这才是真正花额度的动作
-    completion = f"{base}/agg/{aggregate_id}/v1/chat/completions"
+    key = data.get("apiKey") or ""
+    model = aggregate["id"]
+    completion = f"{base}/v1/chat/completions"
     payload = {
-        "model": aggregate_id,
+        "model": model,
         "messages": [{"role": "user", "content": "hi"}],
         "stream": False,
     }
+
+    # a) 清单免鉴权：这是配置阶段的前提
+    status, _, _ = request(f"{base}/v1/models")
+    results.check(status == 200, "模型清单免鉴权（不带 key 也能读）", f"实际 {status}")
+
+    # b) 推理不带 key → 401
     status, raw, _ = request(completion, method="POST", body=payload)
     results.check(status == 401, "推理不带 key → 401", f"实际 {status}")
     if status == 401:
@@ -417,108 +462,73 @@ def test_auth(base: str, data: dict[str, Any], aggregate: dict[str, Any], result
         except Exception:  # noqa: BLE001
             pass
 
-    status, _, _ = request(completion, method="POST", body=payload, key="agg-wrong")
+    # c) 推理带错误 key → 401
+    status, _, _ = request(completion, method="POST", body=payload, key="sk-llmproxy-wrong-key")
     results.check(status == 401, "推理带错误 key → 401", f"实际 {status}")
 
-    # d) 拿别的汇聚点的 key 打这个（真正的隔离验证）
-    others = [
-        entry for entry in (data.get("aggregates") or [])
-        if entry.get("id") != aggregate_id and entry.get("apiKey")
-    ]
-    if others:
-        other = others[0]
-        status, _, _ = request(completion, method="POST", body=payload, key=other["apiKey"])
-        results.check(
-            status == 401,
-            f"用「{other['id']}」的 key 推理「{aggregate_id}」→ 401",
-            f"实际 {status}",
-        )
-    else:
-        results.skip("只有一个汇聚点，跳过跨点隔离验证")
-
-    # e) 未知汇聚点
-    status, raw, _ = request(f"{base}/agg/no-such-aggregate/v1/models", key=key)
-    results.check(status == 404, "未知汇聚点 → 404", f"实际 {status}")
-    if status == 404:
+    # d) 未知 model → 400 且列出可用
+    status, raw, _ = request(
+        completion, method="POST",
+        body={**payload, "model": "no-such-model"},
+        key=key,
+    )
+    results.check(status == 400, "未知 model → 400", f"实际 {status}")
+    if status == 400:
         try:
-            info(f"错误信息：{HttpError(status, raw.decode()).message()}")
+            info(f"错误信息：{HttpError(status, raw.decode()).message()[:120]}")
         except Exception:  # noqa: BLE001
             pass
 
 
-def test_models_tier(base: str, data: dict[str, Any], aggregate: dict[str, Any], results: Results) -> None:
+def test_path_styles(base: str, data: dict[str, Any], aggregate: dict[str, Any], results: Results) -> None:
     """
-    2b. `/v1/models` 的分级行为。
+    5. 两种路径写法都能用。
 
-    不带 key（或 key 无法识别）→ 所有启用的汇聚点；
-    带有效 key → 只有那一个。
+    不同客户端对 base_url 的约定相反：
+      - `http://host/v1`  + `/chat/completions`
+      - `http://host`     + `/v1/chat/completions`
+    两种都接受，用户粘哪个都对。
     """
-    section("2b. /v1/models 分级行为（兼容路径）")
+    section("5. 路径兼容")
 
-    key = aggregate.get("apiKey") or ""
+    key = data.get("apiKey") or ""
+    model = aggregate["id"]
 
-    # 不带 key
-    try:
-        payload = get_json(f"{base}/v1/models")
-        ids = [item.get("id") for item in payload.get("data") or []]
-        enabled_ids = [
-            entry.get("id") for entry in (data.get("aggregates") or [])
-            if entry.get("enabled") is not False
-        ]
-        results.check(
-            sorted(ids) == sorted(enabled_ids),
-            "不带 key → 返回所有启用的汇聚点",
-            f"接口 {ids} vs 配置 {enabled_ids}",
-        )
-        info(f"不带 key 时列出：{', '.join(str(i) for i in ids)}")
-    except HttpError as error:
-        results.fail(f"GET /v1/models（不带 key）失败：{error.message()}")
+    for label, path in [
+        ("base_url = http://host/v1 → /v1/models", "/v1/models"),
+        ("base_url = http://host    → /models", "/models"),
+    ]:
+        status, _, _ = request(f"{base}{path}", key=key)
+        results.check(status == 200, f"{label} → 200", f"实际 {status}")
 
-    # 带有效 key
-    try:
-        payload = get_json(f"{base}/v1/models", key=key)
-        ids = [item.get("id") for item in payload.get("data") or []]
-        results.check(
-            ids == [aggregate["id"]],
-            f"带「{aggregate['id']}」的 key → 只返回它",
-            f"实际 {ids}",
-        )
-    except HttpError as error:
-        results.fail(f"GET /v1/models（带 key）失败：{error.message()}")
-
-    # 错误 key 等同不带
-    try:
-        payload = get_json(f"{base}/v1/models", key="agg-definitely-not-real")
-        count = len(payload.get("data") or [])
-        results.check(count >= 1, "错误 key → 仍返回清单（按未带处理）", f"返回 {count} 条")
-    except HttpError as error:
-        results.fail(f"GET /v1/models（错误 key）失败：{error.message()}")
+    # 显式路径：把汇聚点写进 URL，适合「一个客户端只用一个模型」
+    status, _, _ = request(f"{base}/agg/{model}/v1/models", key=key)
+    results.check(status == 200, f"/agg/{model}/v1/models（显式路径）→ 200", f"实际 {status}")
 
 
 def test_completion(
     base: str,
+    data: dict[str, Any],
     aggregate: dict[str, Any],
     results: Results,
     *,
     prompt: str,
     timeout: float,
 ) -> None:
-    """4. 非流式推理。"""
-    section("4. 非流式推理")
+    """6. 非流式推理（走统一接入点）。"""
+    section("6. 非流式推理")
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
-    url = f"{base}/agg/{aggregate_id}/v1/chat/completions"
-
+    key = data.get("apiKey") or ""
+    model = aggregate["id"]
     payload = {
-        "model": aggregate_id,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
     }
 
     started = time.monotonic()
     try:
-        response = post_json(url, payload, key=key, timeout=timeout)
+        response = post_json(f"{base}/v1/chat/completions", payload, key=key, timeout=timeout)
     except HttpError as error:
         results.fail(f"POST 失败：{error.message()}")
         return
@@ -536,8 +546,8 @@ def test_completion(
         f"content={content!r}",
     )
     results.check(
-        response.get("model") == aggregate_id,
-        f"model 字段回显 {aggregate_id}",
+        response.get("model") == model,
+        f"model 字段回显 {model}",
         f"实际 {response.get('model')!r}",
     )
     results.check(
@@ -552,28 +562,29 @@ def test_completion(
 
 def test_stream(
     base: str,
+    data: dict[str, Any],
     aggregate: dict[str, Any],
     results: Results,
     *,
     prompt: str,
     timeout: float,
 ) -> None:
-    """5. 流式推理（SSE）。"""
-    section("5. 流式推理（SSE）")
+    """7. 流式推理（SSE）。"""
+    section("7. 流式推理（SSE）")
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
-    url = f"{base}/agg/{aggregate_id}/v1/chat/completions"
-
+    key = data.get("apiKey") or ""
+    model = aggregate["id"]
     payload = {
-        "model": aggregate_id,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": True,
     }
 
     started = time.monotonic()
     try:
-        status, frames, raw_lines, done = post_stream(url, payload, key=key, timeout=timeout)
+        status, frames, raw_lines, done = post_stream(
+            f"{base}/v1/chat/completions", payload, key=key, timeout=timeout,
+        )
     except HttpError as error:
         results.fail(f"POST 失败：{error.message()}")
         return
@@ -585,17 +596,14 @@ def test_stream(
     results.check(bool(frames), "收到至少一个数据帧", f"{len(frames)} 帧")
     results.check(done, "收到 [DONE] 结束标记")
 
-    # 至少有一个帧带内容增量
     texts = []
     for frame in frames:
         for choice in frame.get("choices") or []:
-            delta = choice.get("delta") or {}
-            piece = delta.get("content")
+            piece = (choice.get("delta") or {}).get("content")
             if isinstance(piece, str) and piece:
                 texts.append(piece)
     results.check(bool(texts), "至少一个帧含 content 增量", f"共 {len(texts)} 个")
 
-    # 第一帧通常带 role
     if frames:
         first_choices = frames[0].get("choices") or []
         if first_choices:
@@ -611,6 +619,7 @@ def test_stream(
 
 def test_sticky(
     base: str,
+    data: dict[str, Any],
     aggregate: dict[str, Any],
     results: Results,
     *,
@@ -619,33 +628,31 @@ def test_sticky(
     timeout: float,
 ) -> None:
     """
-    6. 粘滞与故障切换：连发几次，确认**始终落在同一个成员上**。
+    8. 粘滞与切换。
 
-    这是与「轮询」相反的证据——白嫖渠道每天只有固定积分，每请求换一家会
-    迅速烧光各家额度。正确行为是一直用同一个，直到它被额度/限流挡住。
-
-    同时读 /api/admin/list 的 health，确认「当前使用 / 已挡住 / 恢复时间」
-    都能看到——没有这些信息，用户无法理解为什么突然换了模型。
+    连发几次，确认**始终落在同一个成员上**——白嫖渠道每天只有固定积分，
+    每请求换一家会迅速烧光各家额度。同时读 health 确认能看到
+    「当前使用 / 已挡住 / 恢复时刻」，否则用户无法理解为什么换了模型。
     """
-    section(f"6. 粘滞与故障切换（连发 {rounds} 次）")
+    section(f"8. 粘滞与切换（连发 {rounds} 次）")
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
-    members = aggregate.get("members") or []
-    enabled_members = [m for m in members if m.get("enabled") is not False]
+    key = data.get("apiKey") or ""
+    model = aggregate["id"]
+    enabled_members = [
+        m for m in (aggregate.get("members") or []) if m.get("enabled") is not False
+    ]
     strategy = aggregate.get("strategy") or "sticky"
 
     info(f"策略 = {strategy}")
     if strategy != "sticky":
-        results.skip(f"「{aggregate_id}」的策略是 {strategy}，粘滞断言不适用")
+        results.skip(f"「{model}」的策略是 {strategy}，粘滞断言不适用")
         return
     if len(enabled_members) < 2:
-        results.skip(f"「{aggregate_id}」只有 {len(enabled_members)} 个启用成员，切换无从观察")
+        results.skip(f"「{model}」只有 {len(enabled_members)} 个启用成员，切换无从观察")
         return
 
-    url = f"{base}/agg/{aggregate_id}/v1/chat/completions"
     payload = {
-        "model": aggregate_id,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
     }
@@ -653,17 +660,15 @@ def test_sticky(
     successes = 0
     for index in range(rounds):
         try:
-            post_json(url, payload, key=key, timeout=timeout)
+            post_json(f"{base}/v1/chat/completions", payload, key=key, timeout=timeout)
             successes += 1
         except HttpError as error:
-            # 失败是允许的（成员可能刚好耗尽，代理会切下一个），只记录
             info(f"第 {index + 1} 次：{error.message()[:100]}")
 
     results.check(successes > 0, f"{rounds} 次请求里至少 1 次成功", f"成功 {successes} 次")
     if successes == 0:
         return
 
-    # 读决策日志：粘滞意味着每次都落在同一个成员，且通常是第 1 次尝试就成功
     try:
         decisions = get_json(f"{base}/admin/decisions")
     except HttpError as error:
@@ -673,9 +678,9 @@ def test_sticky(
     rows = decisions.get("data") or []
     mine = [
         row for row in rows
-        if row.get("aggregateId") == aggregate_id or row.get("groupId") == aggregate_id
+        if row.get("aggregateId") == model or row.get("groupId") == model
     ]
-    results.check(bool(mine), "决策日志里有这个汇聚点的记录", f"共 {len(rows)} 条，属于它的 {len(mine)} 条")
+    results.check(bool(mine), "决策日志里有这个汇聚点的记录", f"共 {len(rows)} 条")
 
     picked = [
         f"{row.get('provider')}/{row.get('model')}"
@@ -687,7 +692,6 @@ def test_sticky(
         for item in picked[:8]:
             info(f"  → {item}")
 
-    # 粘滞的核心断言：成功那几次不该散落在多个成员上
     distinct = set(picked)
     results.check(
         len(distinct) <= 1,
@@ -700,7 +704,8 @@ def test_sticky(
     try:
         listing = get_json(f"{base}/api/admin/list")
         entry = next(
-            (a for a in (listing.get("data") or {}).get("aggregates") or [] if a.get("id") == aggregate_id),
+            (a for a in (listing.get("data") or {}).get("aggregates") or []
+             if a.get("id") == model),
             None,
         )
         health = (entry or {}).get("health")
@@ -714,7 +719,6 @@ def test_sticky(
                         f"已挡住：{row['provider']}/{row['model']} "
                         f"（{row.get('blockedKind')}）恢复时刻 {row.get('blockedUntil')}"
                     )
-            # 成功过就应该有一个被标成 current
             results.check(
                 any(row.get("active") is True for row in health),
                 "有成员被标记为「当前使用」",
@@ -723,31 +727,38 @@ def test_sticky(
         results.fail(f"GET /api/admin/list 失败：{error.message()}")
 
 
-def test_compat_path(
-    base: str,
-    aggregate: dict[str, Any],
-    results: Results,
-) -> None:
-    """7. 兼容路径：/v1/* 按 key 反查所属汇聚点。"""
-    section("7. 兼容路径（/v1/*）")
+def test_checkin(base: str, results: Results) -> None:
+    """
+    9. 每日签到接口（只读检查，不触发真实签到）。
 
-    aggregate_id = aggregate["id"]
-    key = aggregate.get("apiKey") or ""
+    签到是「不领就作废」的额度，这里只验证状态可读、能力表合理。
+    """
+    section("9. 签到状态（只读）")
 
     try:
-        payload = get_json(f"{base}/v1/models", key=key)
+        payload = get_json(f"{base}/api/admin/checkin")
     except HttpError as error:
-        results.fail(f"GET /v1/models 失败：{error.message()}")
+        results.fail(f"GET /api/admin/checkin 失败：{error.message()}")
         return
 
-    data = payload.get("data") or []
-    if not results.check(bool(data), "返回了模型清单"):
-        return
-
+    data = payload.get("data") or {}
+    results.check(isinstance(data.get("enabled"), bool), "返回自动签到开关")
+    results.check(isinstance(data.get("ranToday"), bool), "返回「今天是否已签到」")
+    supported = data.get("supported") or []
+    unsupported = data.get("unsupported") or []
     results.check(
-        data[0].get("id") == aggregate_id,
-        f"按 key 反查到「{aggregate_id}」",
-        f"实际 {data[0].get('id')!r}",
+        isinstance(supported, list) and isinstance(unsupported, list),
+        "返回支持 / 不支持签到的渠道清单",
+    )
+    info(f"自动签到 = {data.get('enabled')}，今天跑过 = {data.get('ranToday')}")
+    info(f"支持签到（{len(supported)}）：{', '.join(supported)}")
+    if unsupported:
+        info(f"不支持（{len(unsupported)}）：{', '.join(unsupported)}")
+
+    # 不该出现「既支持又不支持」
+    results.check(
+        not (set(supported) & set(unsupported)),
+        "支持与不支持清单没有重叠",
     )
 
 
@@ -756,47 +767,21 @@ def test_compat_path(
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="测试 llmproxy 汇聚点的接入、鉴权与粘滞切换",
+        description="测试 llmproxy 统一接入点：鉴权、切模型、流式、粘滞切换",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "--base-url",
-        default="http://127.0.0.1:18900",
-        help="代理地址（默认 %(default)s）",
-    )
-    parser.add_argument(
-        "--aggregate",
-        default=None,
-        help="要测的汇聚点 id；省略则取第一个启用的",
-    )
-    parser.add_argument(
-        "--key",
-        default=None,
-        help="手工指定 API Key；省略则从管理接口读",
-    )
-    parser.add_argument(
-        "--prompt",
-        default="只回复两个字：通过",
-        help="推理用的问题（默认 %(default)s）",
-    )
-    parser.add_argument(
-        "--rounds",
-        type=int,
-        default=3,
-        help="粘滞测试连发几次（默认 %(default)s）",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=180.0,
-        help="单次推理超时秒数（默认 %(default)s）",
-    )
-    parser.add_argument(
-        "--no-inference",
-        action="store_true",
-        help="跳过推理与粘滞测试（不消耗免费额度）",
-    )
+    parser.add_argument("--base-url", default="http://127.0.0.1:18900",
+                        help="代理地址（默认 %(default)s）")
+    parser.add_argument("--aggregate", default=None,
+                        help="要测的汇聚点 id；省略则取第一个启用的")
+    parser.add_argument("--key", default=None,
+                        help="API Key；省略则用管理接口返回的统一 key")
+    parser.add_argument("--prompt", default="只回复两个字：通过", help="推理用的问题")
+    parser.add_argument("--rounds", type=int, default=3, help="粘滞测试连发几次（默认 3）")
+    parser.add_argument("--timeout", type=float, default=180.0, help="单次推理超时秒数")
+    parser.add_argument("--no-inference", action="store_true",
+                        help="跳过推理与粘滞（不消耗免费额度）")
     return parser.parse_args(argv)
 
 
@@ -808,11 +793,14 @@ def main(argv: list[str] | None = None) -> int:
     print(_c("llmproxy 汇聚点测试", GREEN))
     print(f"  地址  {base}")
 
-    # 1. 发现配置
+    # 1. 管理接口
     data = discover(base, results)
     if data is None:
         print(f"\n{_c('无法读取管理接口，后续测试中止', RED)}")
         return 1
+
+    # 2. 版本握手
+    test_api_version(base, results)
 
     aggregate = pick_aggregate(data, args.aggregate)
     if aggregate is None:
@@ -823,65 +811,49 @@ def main(argv: list[str] | None = None) -> int:
 
     # 允许用命令行覆盖 key
     if args.key:
-        aggregate = {**aggregate, "apiKey": args.key}
+        data = {**data, "apiKey": args.key}
 
-    print(f"  汇聚点 {aggregate['id']}（{len(aggregate.get('members') or [])} 个成员）")
-
-    if not aggregate.get("apiKey"):
-        print(f"\n{_c('该汇聚点没有 API Key，无法继续', RED)}")
+    if not data.get("apiKey"):
+        print(f"\n{_c('管理接口没有返回可用的 API Key，无法继续', RED)}")
         return 1
 
-    # 2. 清单
-    test_models(base, aggregate, results)
+    print(f"  汇聚点 {aggregate['id']}（{aggregate.get('name')}）"
+          f"，{len(aggregate.get('members') or [])} 个成员")
 
-    # 2b. 清单的分级行为
-    test_models_tier(base, data, aggregate, results)
-
-    # 3. 鉴权
+    # 3~5. 清单 / 鉴权 / 路径（不消耗额度）
+    test_models(base, data, aggregate, results)
     test_auth(base, data, aggregate, results)
+    test_path_styles(base, data, aggregate, results)
 
-    # 4~6. 推理（会消耗额度）
+    # 6~8. 推理（会消耗额度）
     if args.no_inference:
-        section("4~6. 推理与粘滞")
+        section("6~8. 推理与粘滞")
         results.skip("--no-inference：跳过推理、流式与粘滞测试")
     else:
-        test_completion(
-            base, aggregate, results,
-            prompt=args.prompt, timeout=args.timeout,
-        )
-        test_stream(
-            base, aggregate, results,
-            prompt=args.prompt, timeout=args.timeout,
-        )
+        test_completion(base, data, aggregate, results, prompt=args.prompt, timeout=args.timeout)
+        test_stream(base, data, aggregate, results, prompt=args.prompt, timeout=args.timeout)
         if args.rounds > 1:
             test_sticky(
-                base, aggregate, results,
+                base, data, aggregate, results,
                 rounds=args.rounds, prompt=args.prompt, timeout=args.timeout,
             )
         else:
-            section("6. 粘滞与切换")
+            section("8. 粘滞与切换")
             results.skip("--rounds 1：不足以观察粘滞")
 
-    # 7. 兼容路径
-    test_compat_path(base, aggregate, results)
+    # 9. 签到（只读）
+    test_checkin(base, results)
 
     # 汇总
-    total = results.passed + results.failed
     print()
     print("─" * 60)
     if results.failed == 0:
         print(_c(f"全部通过：{results.passed} 项", GREEN), end="")
-        if results.skipped:
-            print(f"，跳过 {results.skipped} 项")
-        else:
-            print()
+        print(f"，跳过 {results.skipped} 项" if results.skipped else "")
         return 0
 
     print(_c(f"{results.failed} 项失败", RED) + f"，{results.passed} 项通过", end="")
-    if results.skipped:
-        print(f"，跳过 {results.skipped} 项")
-    else:
-        print()
+    print(f"，跳过 {results.skipped} 项" if results.skipped else "")
     print()
     for message in results.failures:
         print(f"  {_c('·', RED)} {message}")
