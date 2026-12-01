@@ -70,15 +70,61 @@ scripts\service\llmproxy.cmd <动作> [-Port 18900]
 
 不给动作时默认显示 `status`。`-Port` 默认 18900，必须与运行中的实例一致。
 
+## 数据目录（最容易搞错的一项）
+
+服务必须指向**你实际在用的那个数据目录**，否则页面会显示另一套账号与汇聚点，
+看起来就像「我的配置全丢了，还多了一堆我没建的东西」。
+
+默认值与直接运行 `node bin\llmproxy.mjs serve` 相同：
+
+```
+%USERPROFILE%\.llmproxy
+```
+
+`status` 会把两件事都打出来，方便对照：
+
+```
+data dir:     C:\Users\你\.llmproxy (exists)
+aggregates:   deepseek-flash, glm, glm-flash
+running with: C:\Users\你\.llmproxy
+```
+
+若两者不一致会醒目报错：
+
+```
+X   MISMATCH: the service is using a different data directory
+!   the page shows that other profile, not '...'
+```
+
+切换数据目录：
+
+```bat
+scripts\service\llmproxy.cmd start -DataDir "D:\Code\LLMProxy\.data"
+```
+
+> 仓库里的 `.data\` 是开发/测试用的档，`~\.llmproxy\` 才是默认档。
+> 两者内容不同，混用会看到完全不同的配置。
+
 ## 日志
 
 所有原本打在控制台的内容都进了 `logs\llmproxy.log`：
 
 ```
 logs\llmproxy.log        当前日志
-logs\llmproxy.log.1      上上次（超过 20 MB 时轮转）
-logs\llmproxy.log.2      上上次的上一次
+logs\llmproxy.log.1      上一次（超过 20 MB 时轮转）
+logs\llmproxy.log.2      上上次
+logs\llmproxy-service.log  主日志被占用时的备用名（见下）
 ```
+
+**日志被占用时会发生什么**
+
+Windows 上 cmd 的 `>>` 重定向会锁住文件。若上一个实例还在跑（它持有
+`llmproxy.log`），新实例的每一次重定向都会失败——包括那句「端口已被占用」，
+于是它**静默退出，日志里什么都没有**。
+
+运行器的处理：启动时先探测能否写 `llmproxy.log`，不能就自动改用
+`llmproxy-service.log`，再不能就用 `%TEMP%\llmproxy.log`。
+`status` 会同时看这两个文件，取最近写入的那条来判断实际在用的数据目录。
 
 日志是 **UTF-8**。用记事本或 `Get-Content -Encoding UTF8` 看都正常；
 如果你在 Windows PowerShell 5.1 里直接 `Get-Content`，中文会显示成乱码——

@@ -15,6 +15,16 @@
 [CmdletBinding()]
 param(
   [int]$Port = 18900,
+
+  # 数据目录。留空则用 `%USERPROFILE%\.llmproxy`——与直接运行
+  # `node bin\llmproxy.mjs serve`（不设 LLMPROXY_DATA）时的默认值一致。
+  #
+  # 这里曾经硬编码成仓库内的 .data，结果是：托盘显示的是另一个数据档，
+  # 用户看到「我的配置全不见了，还多了一堆我没建的东西」。
+  # 数据目录必须是**用户实际在用的那一个**。
+  [string]$DataDir = '',
+
+  # 测试用：不自动拉起服务，只显示托盘
   [switch]$NoAutoStart
 )
 
@@ -46,7 +56,7 @@ $Runner = Join-Path $ServiceDir 'llmproxy-service.cmd'
 $TrayScript = Join-Path $ServiceDir 'tray.ps1'
 $LogDir = Join-Path $RepoRoot 'logs'
 $LogFile = Join-Path $LogDir 'llmproxy.log'
-$DataDir = 'D:\Code\LLMProxy\.data'
+if ($DataDir -eq '') { $DataDir = Join-Path $env:USERPROFILE '.llmproxy' }
 $Url = "http://127.0.0.1:$Port/"
 $TrayPidFile = Join-Path $LogDir 'tray.pid'
 
@@ -379,8 +389,9 @@ Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action $script:cleanu
 
 Update-TrayState
 
+# 托盘一起来就把服务拉起来；已在跑则什么都不做。
+# -NoAutoStart 只用于单独观察托盘（测试），正常启动不走这条分支。
 if (-not $NoAutoStart) {
-  # 托盘一起来就把服务拉起来；已在跑则什么都不做
   if (-not (Test-ServiceUp $Port)) {
     if (Start-ServiceIfNeeded) {
       $notify.ShowBalloonTip(3000, 'llmproxy', "已启动：$Url", 'Info')

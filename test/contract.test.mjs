@@ -625,3 +625,36 @@ test('双击即可安装的入口存在', () => {
   assert.match(install, /manage\.ps1" install/, 'must run the install action')
   assert.match(install, /pause/, 'double-click users need to see the result')
 })
+
+test('数据目录默认与直接运行 node 一致，不硬编码仓库路径', () => {
+  // 曾经硬编码成 D:\...\.data，而用户一直直接跑 node（默认 ~/.llmproxy），
+  // 结果页面显示的是另一套配置——症状酷似「我的配置全丢了」。
+  const runner = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'), 'utf8')
+  assert.match(runner, /set "LLMPROXY_DATA=%USERPROFILE%\\\.llmproxy"/,
+    'the runner must default to %USERPROFILE%\.llmproxy')
+  assert.doesNotMatch(runner, /set "LLMPROXY_DATA=[A-Za-z]:\\/,
+    'the runner must not hardcode a drive-letter path as the default')
+
+  for (const name of ['tray.ps1', 'manage.ps1']) {
+    const text = fs.readFileSync(path.join(SERVICE_DIR, name), 'utf8')
+    assert.match(text, /Join-Path \$env:USERPROFILE '\.llmproxy'/, `${name} must default to ~/.llmproxy`)
+    assert.doesNotMatch(text, /\$DataDir = 'D:\\/, `${name} must not hardcode the repo path`)
+  }
+})
+
+test('status 能发现「服务用的不是我配的目录」', () => {
+  const manage = fs.readFileSync(path.join(SERVICE_DIR, 'manage.ps1'), 'utf8')
+  assert.match(manage, /function Get-RunningDataDir/, 'status must read the data dir from the log')
+  assert.match(manage, /MISMATCH/, 'status must warn loudly on mismatch')
+  // 主日志可能被上一个实例锁着，备用日志也要看
+  assert.match(manage, /llmproxy-service\.log/, 'the fallback log must be considered too')
+})
+
+test('日志被占用时回落到备用文件，而不是静默退出', () => {
+  // cmd 的 >> 会锁文件；上一个实例还在跑时，新实例的每次重定向都会失败，
+  // 连「端口已占用」都写不出去 → 静默退出、无任何痕迹。
+  const runner = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'), 'utf8')
+  assert.match(runner, /goto log_ok/, 'it must probe writability first')
+  assert.match(runner, /llmproxy-service\.log/, 'it must fall back to an alternate log name')
+  assert.match(runner, /%TEMP%\\\\llmproxy\.log|%TEMP%\\llmproxy\.log/, 'and finally to TEMP')
+})

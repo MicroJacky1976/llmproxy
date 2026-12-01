@@ -35,6 +35,10 @@ param(
   # 指定别的目录可用于测试、或给另一个账户装。
   [string]$StartupDir = '',
 
+  # 数据目录。留空用 %USERPROFILE%\.llmproxy（与直接跑 `node bin\llmproxy.mjs serve`
+  # 的默认值一致）。改这里会切到另一套账号与汇聚点配置。
+  [string]$DataDir = '',
+
   # log 动作显示行数
   [int]$Lines = 40
 )
@@ -53,6 +57,10 @@ $LogFile = Join-Path $LogDir 'llmproxy.log'
 $TrayPidFile = Join-Path $LogDir 'tray.pid'
 if ($StartupDir -eq '') { $StartupDir = [Environment]::GetFolderPath('Startup') }
 $ShortcutPath = Join-Path $StartupDir 'llmproxy.lnk'
+
+# 数据目录必须与用户实际在用的那个一致。留空即与 `node bin\llmproxy.mjs serve`
+# 的默认值相同，避免「服务显示的是另一套配置」这种假性数据丢失。
+if ($DataDir -eq '') { $DataDir = Join-Path $env:USERPROFILE '.llmproxy' }
 
 # ── 输出 ──────────────────────────────────────────────────────────────────────
 
@@ -93,9 +101,53 @@ function Wait-ServiceUp([int]$port, [int]$seconds = 45) {
   return $false
 }
 
+# 从日志里读出「正在跑的实例用的是哪个数据目录」。
+#
+# 运行器每次启动都会记 `data dir : <路径>`。日志可能有两个：
+# 默认的 llmproxy.log，以及主日志被占用时的 llmproxy-service.log
+# （上一个实例仍持有文件时，新实例只能回落到备用名）。所以两个都要看，
+# 取**最近被写过**的那一个里的最后一条记录。
+#
+# 返回 $null 表示读不到（没日志、或全被别的进程锁着）。
+function Get-RunningDataDir {
+  $candidates = @(
+    (Join-Path $LogDir 'llmproxy.log'),
+    (Join-Path $LogDir 'llmproxy-service.log')
+  )
+
+  $best = $null
+  $bestTime = [datetime]::MinValue
+
+  foreach ($file in $candidates) {
+    if (-not (Test-Path $file)) { continue }
+    try {
+      $written = (Get-Item $file).LastWriteTime
+      if ($written -lt $bestTime) { continue }
+
+      # 以共享方式打开：正在跑的实例可能仍持有该文件
+      $stream = New-Object System.IO.FileStream($file, 'Open', 'Read', 'ReadWrite')
+      $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+      $content = $reader.ReadToEnd()
+      $reader.Close()
+      $stream.Close()
+    } catch {
+      continue
+    }
+
+    $last = $null
+    foreach ($line in ($content -split "`r?`n")) {
+      if ($line -match '^\s*data dir\s*:\s*(.+?)\s*$') { $last = $Matches[1] }
+    }
+    if ($null -eq $last) { continue }
+
+    $bestTime = $written
+    $best = $last
+  }
+  return $best
+}
+
 # 托盘应用记录的 PID 文件（tray.ps1 启动时写、退出时删）。
-function Get-TrayPid {
-  if (-not (Test-Path $TrayPidFile)) { return $null }
+function Get-TrayPid {  if (-not (Test-Path $TrayPidFile)) { return $null }
   $raw = (Get-Content $TrayPidFile -Raw -ErrorAction SilentlyContinue)
   if ($null -eq $raw) { return $null }
   $value = 0
@@ -118,7 +170,7 @@ function Start-TrayNow {
   Write-Step "launching tray ..."
   Start-Process -FilePath 'powershell.exe' `
     -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
-      '-File', "`"$TrayScript`"", '-Port', "$Port" `
+      '-File', "`"$TrayScript`"", '-Port', "$Port", '-DataDir', "`"$DataDir`"" `
     -WindowStyle Hidden | Out-Null
 
   # 托盘起来后会自己拉起服务；等端口就绪即可
@@ -172,8 +224,10 @@ function Invoke-Install {
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($ShortcutPath)
     $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    # 端口与数据目录都写进参数：快捷方式登录时没有继承任何环境变量，
+    # 不显式传就会退回脚本内默认值，可能指向另一套配置。
     $shortcut.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass ' +
-      "-File `"$TrayScript`" -Port $Port"
+      "-File `"$TrayScript`" -Port $Port -DataDir `"$DataDir`""
     # 7 = 最小化；配合 -WindowStyle Hidden，登录时不闪窗口
     $shortcut.WindowStyle = 7
     $shortcut.WorkingDirectory = $RepoRoot
@@ -216,6 +270,35 @@ function Invoke-Uninstall {
 }
 
 function Invoke-Status {
+  # 数据目录放最前面：它是「页面显示的是哪套配置」的唯一答案，
+  # 也是唯一容易搞错、且症状酷似「配置丢了」的东西。
+  $exists = Test-Path $DataDir
+  Write-Step "data dir: $DataDir ($(if ($exists) { 'exists' } else { 'MISSING' }))"
+  if ($exists) {
+    $settingsPath = Join-Path $DataDir 'settings.json'
+    if (Test-Path $settingsPath) {
+      try {
+        $settings = Get-Content $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $ids = @($settings.aggregates | ForEach-Object { $_.id })
+        Write-Step "aggregates: $(if ($ids.Count -gt 0) { $ids -join ', ' } else { '(none)' })"
+      } catch {
+        Write-Note "cannot parse settings.json: $($_.Exception.Message)"
+      }
+    }
+  }
+
+  # 正在跑的实例到底用的哪个数据目录？日志每行都记了，比对一下。
+  # 不一致时页面显示的是**另一套**配置，症状酷似「我的配置全丢了」。
+  $runningDataDir = Get-RunningDataDir
+  if ($null -ne $runningDataDir) {
+    Write-Step "running with: $runningDataDir"
+    if ($runningDataDir.TrimEnd('\') -ne $DataDir.TrimEnd('\')) {
+      Write-Bad "MISMATCH: the service is using a different data directory"
+      Write-Note "the page shows that other profile, not '$DataDir'"
+      Write-Note "stop it and start again so both point at the same place"
+    }
+  }
+
   $processId = Get-ListenerPid $Port
   if ($null -eq $processId) {
     Write-Note "not running (nothing listening on $Port)"
