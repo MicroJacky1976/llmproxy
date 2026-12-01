@@ -594,3 +594,34 @@ test('托盘把端口传给子进程，避免图标与服务端口不一致', ()
   assert.match(tray, /\$env:LLMPROXY_PORT = "\$Port"/, 'the port must be exported to the child')
   assert.match(tray, /ShowBalloonTip/, 'state changes should notify the user')
 })
+
+test('提供带 -ExecutionPolicy Bypass 的 .cmd 入口', () => {
+  // 直接 powershell -File manage.ps1 会被执行策略拦住（实测：
+  // 「未对文件进行数字签名」），即使 Get-ExecutionPolicy 显示 RemoteSigned
+  // ——AppLocker / WDAC 可能更严格。Bypass 只影响那一次调用。
+  const entry = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy.cmd'), 'utf8')
+  assert.match(entry, /-ExecutionPolicy Bypass/, 'the entry point must bypass the policy')
+  assert.match(entry, /-File "%HERE%manage\.ps1"/, 'it must invoke manage.ps1')
+  assert.match(entry, /if "%~1"=="" \(/, 'no argument should fall back to status')
+  // 不能去改系统设置
+  assert.doesNotMatch(entry, /Set-ExecutionPolicy/, 'must not change the system policy')
+})
+
+test('自启快捷方式也带 Bypass，否则登录时会被拦', () => {
+  const manage = fs.readFileSync(path.join(SERVICE_DIR, 'manage.ps1'), 'utf8')
+  const tray = fs.readFileSync(path.join(SERVICE_DIR, 'tray.ps1'), 'utf8')
+  for (const [name, text] of [['manage.ps1', manage], ['tray.ps1', tray]]) {
+    const start = text.indexOf('$shortcut.Arguments')
+    assert.ok(start > 0, `${name} must set shortcut arguments`)
+    const snippet = text.slice(start, start + 260)
+    assert.match(snippet, /-ExecutionPolicy Bypass/, `${name} shortcut must carry the bypass flag`)
+    assert.match(snippet, /-NoProfile/, `${name} shortcut must skip the profile`)
+  }
+})
+
+test('双击即可安装的入口存在', () => {
+  const install = fs.readFileSync(path.join(SERVICE_DIR, 'install-autostart.cmd'), 'utf8')
+  assert.match(install, /-ExecutionPolicy Bypass/, 'must bypass the policy')
+  assert.match(install, /manage\.ps1" install/, 'must run the install action')
+  assert.match(install, /pause/, 'double-click users need to see the result')
+})

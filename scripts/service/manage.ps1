@@ -3,13 +3,21 @@
 # 图形化的托盘菜单见 tray.ps1；本脚本用于无界面环境（SSH、脚本、批处理）
 # 或希望在终端里一次装好开机自启的场合。
 #
-#   powershell -File scripts\service\manage.ps1 install     装开机自启（登录后托盘自动出现并拉起服务）
-#   powershell -File scripts\service\manage.ps1 uninstall   取消开机自启
-#   powershell -File scripts\service\manage.ps1 start       现在启动（隐藏窗口，含托盘）
-#   powershell -File scripts\service\manage.ps1 stop        停止代理
-#   powershell -File scripts\service\manage.ps1 restart     重启
-#   powershell -File scripts\service\manage.ps1 status      是否在跑
-#   powershell -File scripts\service\manage.ps1 log         看最后若干行日志
+# ⚠ 直接 `powershell -File manage.ps1` 可能被执行策略拦住：
+#
+#     未对文件 manage.ps1 进行数字签名。无法在当前系统上运行该脚本。
+#
+#   这是权限问题不是脚本问题。请改用同一目录下的 .cmd 入口，它已经带上了
+#   -ExecutionPolicy Bypass（只对这一次调用生效，不改系统设置）：
+#
+#     scripts\service\llmproxy.cmd install     装开机自启
+#     scripts\service\llmproxy.cmd start       现在启动（含托盘）
+#     scripts\service\llmproxy.cmd stop        停止
+#     scripts\service\llmproxy.cmd status      状态
+#     scripts\service\llmproxy.cmd log         日志
+#
+#   或者手动加参数：
+#     powershell -ExecutionPolicy Bypass -File scripts\service\manage.ps1 install
 #
 # 本文件必须存成 UTF-8 **带 BOM**：Windows PowerShell 5.1 读取无 BOM 的 .ps1
 # 时按 ANSI 解释，中文注释会变乱码并引发语法错误（实测踩过）。

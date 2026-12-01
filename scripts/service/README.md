@@ -4,18 +4,32 @@ llmproxy 的两个便利设施：**系统托盘图标**（日常用）和**开�
 
 ## 快速开始
 
-```powershell
-# 装开机自启（登录后托盘图标自动出现，并自动拉起代理）
-powershell -File scripts\service\manage.ps1 install
+**双击** `scripts\service\install-autostart.cmd`，或在终端里：
 
-# 立刻启动（不等下次登录）
-powershell -File scripts\service\manage.ps1 start
+```bat
+cd D:\Code\LLMProxy
+scripts\service\llmproxy.cmd install
+scripts\service\llmproxy.cmd start
 ```
 
 装好后，托盘里会出现一个 **LP** 圆形图标：
 
 - 绿色 = 代理在跑
 - 灰色 = 已停止
+
+> **为什么用 `.cmd` 而不是直接跑 `.ps1`**
+>
+> 直接 `powershell -File manage.ps1` 在某些机器上会被执行策略拦住：
+>
+> ```
+> 未对文件 manage.ps1 进行数字签名。无法在当前系统上运行该脚本。
+> ```
+>
+> 即使 `Get-ExecutionPolicy` 显示 `RemoteSigned`（本该允许本地脚本），
+> AppLocker / WDAC 之类的企业策略仍可能更严格。`llmproxy.cmd` 已经把
+> `-ExecutionPolicy Bypass` 带上了——它只影响那一次调用，不修改系统设置。
+>
+> 自启生成的快捷方式同样带了这个参数，所以登录时不会被拦。
 
 ## 托盘菜单
 
@@ -40,8 +54,8 @@ powershell -File scripts\service\manage.ps1 start
 
 ## 命令行
 
-```powershell
-powershell -File scripts\service\manage.ps1 <动作> [-Port 18900]
+```bat
+scripts\service\llmproxy.cmd <动作> [-Port 18900]
 ```
 
 | 动作 | 作用 |
@@ -54,7 +68,7 @@ powershell -File scripts\service\manage.ps1 <动作> [-Port 18900]
 | `status` | 服务 / 托盘 / 自启 / 日志 各自状态 |
 | `log` | 打印最后 40 行日志（`-Lines N` 改行数） |
 
-`-Port` 默认 18900，必须与运行中的实例一致。
+不给动作时默认显示 `status`。`-Port` 默认 18900，必须与运行中的实例一致。
 
 ## 日志
 
@@ -116,6 +130,9 @@ Windows Script Host
 
 | 文件 | 作用 |
 |---|---|
+| `llmproxy.cmd` | **入口**：带上 `-ExecutionPolicy Bypass` 调 `manage.ps1` |
+| `install-autostart.cmd` | 双击即装自启并启动 |
+| `tray.cmd` | 只启动托盘（快捷方式被手删后可用来恢复） |
 | `tray.ps1` | 托盘应用本体（WinForms NotifyIcon） |
 | `llmproxy-service.cmd` | 后台运行器：设环境变量、重定向日志、防重复启动 |
 | `manage.ps1` | 命令行管理（安装/卸载/启停/状态/日志） |
