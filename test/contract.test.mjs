@@ -526,3 +526,71 @@ test('重置 Key 复用独立函数，不依赖一次性绑定', () => {
   const snippet = APP.slice(APP.indexOf('rotate.addEventListener'))
   assert.match(snippet.slice(0, 200), /rotateServiceKey\(\)/, 'the button calls it directly')
 })
+
+// ── 后台服务脚本：编码与关键约束 ─────────────────────────────────────────────
+
+const SERVICE_DIR = path.join(process.cwd(), 'scripts', 'service')
+
+test('服务脚本齐全', () => {
+  for (const name of ['tray.ps1', 'manage.ps1', 'llmproxy-service.cmd', 'README.md']) {
+    assert.ok(fs.existsSync(path.join(SERVICE_DIR, name)), `${name} must exist`)
+  }
+})
+
+test('.ps1 必须带 UTF-8 BOM', () => {
+  // Windows PowerShell 5.1 读取无 BOM 的 .ps1 时按 ANSI 解释，
+  // 中文注释会变乱码并引发语法错误（实测踩过）。
+  for (const name of ['tray.ps1', 'manage.ps1']) {
+    const bytes = fs.readFileSync(path.join(SERVICE_DIR, name))
+    const hasBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+    assert.ok(hasBom, `${name} must start with a UTF-8 BOM`)
+  }
+})
+
+test('.cmd 必须是 CRLF + 纯 ASCII', () => {
+  // cmd.exe 用裸 LF 解析批处理时 goto/标签/findstr 都会出错；
+  // 非 ASCII 注释会被按 OEM 代码页拆错字节。
+  const bytes = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'))
+  const text = bytes.toString('latin1')
+  assert.ok(text.includes('\r\n'), 'the runner must use CRLF')
+
+  // 注意：不能写 /[\r\n]\n/ —— 那会匹配 \r\n 本身，永远为真
+  const bareLf = (text.match(/(^|[^\r])\n/g) ?? []).length
+  assert.equal(bareLf, 0, 'there must be no bare LF')
+
+  const nonAscii = bytes.filter(byte => byte > 127).length
+  assert.equal(nonAscii, 0, 'the runner must stay ASCII-only')
+})
+
+test('运行器把输出重定向到日志并禁止端口顺延', () => {
+  const runner = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'), 'utf8')
+  assert.match(runner, />>"%LOG_FILE%"/, 'output must be appended to the log file')
+  assert.match(runner, /2>&1/, 'stderr must be captured too')
+  // 端口固定：换端口会让客户端配的地址失效，还会得到两个实例
+  assert.doesNotMatch(runner, /goto pick_port/, 'no port fallback in the service runner')
+  assert.match(runner, /already listening, skip start/, 'must refuse to start twice')
+  assert.match(runner, /chcp 65001/, 'UTF-8 code page keeps the log readable')
+})
+
+test('自启落在启动文件夹的快捷方式上，不用计划任务或 VBS', () => {
+  // 计划任务依赖 CIM/RPC（受限环境会拒绝访问）；
+  // VBScript 已被微软标记废弃，WSH 常被策略禁用。
+  const manage = fs.readFileSync(path.join(SERVICE_DIR, 'manage.ps1'), 'utf8')
+  const tray = fs.readFileSync(path.join(SERVICE_DIR, 'tray.ps1'), 'utf8')
+
+  for (const [name, text] of [['manage.ps1', manage], ['tray.ps1', tray]]) {
+    assert.match(text, /GetFolderPath\('Startup'\)/, `${name} must target the Startup folder`)
+    assert.match(text, /CreateShortcut/, `${name} must create a .lnk`)
+    // 只允许出现在注释里（记录「为什么不用」）
+    const withoutComments = text.replace(/^\s*#.*$/gm, '')
+    assert.doesNotMatch(withoutComments, /Register-ScheduledTask/, `${name} must not register a task`)
+    assert.doesNotMatch(withoutComments, /wscript\.exe/i, `${name} must not use WSH`)
+  }
+})
+
+test('托盘把端口传给子进程，避免图标与服务端口不一致', () => {
+  const tray = fs.readFileSync(path.join(SERVICE_DIR, 'tray.ps1'), 'utf8')
+  // 不传的话托盘监视 A、服务跑在 B，表现为「图标一直红，但网页能打开」
+  assert.match(tray, /\$env:LLMPROXY_PORT = "\$Port"/, 'the port must be exported to the child')
+  assert.match(tray, /ShowBalloonTip/, 'state changes should notify the user')
+})

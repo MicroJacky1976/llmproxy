@@ -1,0 +1,268 @@
+﻿# llmproxy 服务管理（命令行）
+#
+# 图形化的托盘菜单见 tray.ps1；本脚本用于无界面环境（SSH、脚本、批处理）
+# 或希望在终端里一次装好开机自启的场合。
+#
+#   powershell -File scripts\service\manage.ps1 install     装开机自启（登录后托盘自动出现并拉起服务）
+#   powershell -File scripts\service\manage.ps1 uninstall   取消开机自启
+#   powershell -File scripts\service\manage.ps1 start       现在启动（隐藏窗口，含托盘）
+#   powershell -File scripts\service\manage.ps1 stop        停止代理
+#   powershell -File scripts\service\manage.ps1 restart     重启
+#   powershell -File scripts\service\manage.ps1 status      是否在跑
+#   powershell -File scripts\service\manage.ps1 log         看最后若干行日志
+#
+# 本文件必须存成 UTF-8 **带 BOM**：Windows PowerShell 5.1 读取无 BOM 的 .ps1
+# 时按 ANSI 解释，中文注释会变乱码并引发语法错误（实测踩过）。
+
+[CmdletBinding()]
+param(
+  [Parameter(Position = 0)]
+  [ValidateSet('install', 'uninstall', 'start', 'stop', 'restart', 'status', 'log')]
+  [string]$Action = 'status',
+
+  # 端口：必须与运行的实例一致。托盘应用也读同一个值。
+  [int]$Port = 18900,
+
+  # 自启快捷方式放哪。默认是当前用户的启动文件夹；
+  # 指定别的目录可用于测试、或给另一个账户装。
+  [string]$StartupDir = '',
+
+  # log 动作显示行数
+  [int]$Lines = 40
+)
+
+$ErrorActionPreference = 'Stop'
+
+# ── 路径 ──────────────────────────────────────────────────────────────────────
+# $PSScriptRoot = <repo>\scripts\service → 仓库根在上两级
+
+$ServiceDir = $PSScriptRoot
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $ServiceDir)
+$Runner = Join-Path $ServiceDir 'llmproxy-service.cmd'
+$TrayScript = Join-Path $ServiceDir 'tray.ps1'
+$LogDir = Join-Path $RepoRoot 'logs'
+$LogFile = Join-Path $LogDir 'llmproxy.log'
+$TrayPidFile = Join-Path $LogDir 'tray.pid'
+if ($StartupDir -eq '') { $StartupDir = [Environment]::GetFolderPath('Startup') }
+$ShortcutPath = Join-Path $StartupDir 'llmproxy.lnk'
+
+# ── 输出 ──────────────────────────────────────────────────────────────────────
+
+function Write-Step($message) { Write-Host "  $message" -ForegroundColor Cyan }
+function Write-Ok($message) { Write-Host "  OK  $message" -ForegroundColor Green }
+function Write-Note($message) { Write-Host "  !   $message" -ForegroundColor Yellow }
+function Write-Bad($message) { Write-Host "  X   $message" -ForegroundColor Red }
+
+# ── 端口与进程 ────────────────────────────────────────────────────────────────
+
+# 监听指定端口的进程 ID；没有则 $null。
+# 只认 LISTENING：Windows 上常见「进程已退出但句柄没回收」的僵尸记录。
+function Get-ListenerPid([int]$port) {
+  $pattern = ":$port\s+.*LISTENING\s+(\d+)$"
+  foreach ($line in (netstat -ano | Select-String -Pattern ":$port\s")) {
+    if ("$line" -match $pattern) { return [int]$Matches[1] }
+  }
+  return $null
+}
+
+function Test-Alive([int]$processId) {
+  return ($null -ne (Get-Process -Id $processId -ErrorAction SilentlyContinue))
+}
+
+# 代理是否真的在跑（有监听且进程还活着）。
+function Test-ServiceUp([int]$port) {
+  $processId = Get-ListenerPid $port
+  if ($null -eq $processId) { return $false }
+  return (Test-Alive $processId)
+}
+
+function Wait-ServiceUp([int]$port, [int]$seconds = 45) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $deadline) {
+    if (Test-ServiceUp $port) { return $true }
+    Start-Sleep -Milliseconds 500
+  }
+  return $false
+}
+
+# 托盘应用记录的 PID 文件（tray.ps1 启动时写、退出时删）。
+function Get-TrayPid {
+  if (-not (Test-Path $TrayPidFile)) { return $null }
+  $raw = (Get-Content $TrayPidFile -Raw -ErrorAction SilentlyContinue)
+  if ($null -eq $raw) { return $null }
+  $value = 0
+  if ([int]::TryParse($raw.Trim(), [ref]$value)) { return $value }
+  return $null
+}
+
+# ── 动作实现 ──────────────────────────────────────────────────────────────────
+
+# 启动托盘应用（隐藏窗口）。托盘自己会把代理拉起来。
+function Start-TrayNow {
+  if (-not (Test-Path $TrayScript)) { Write-Bad "missing $TrayScript"; return $false }
+
+  $existing = Get-TrayPid
+  if ($null -ne $existing -and (Test-Alive $existing)) {
+    Write-Note "tray already running (pid $existing)"
+    return $true
+  }
+
+  Write-Step "launching tray ..."
+  Start-Process -FilePath 'powershell.exe' `
+    -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+      '-File', "`"$TrayScript`"", '-Port', "$Port" `
+    -WindowStyle Hidden | Out-Null
+
+  # 托盘起来后会自己拉起服务；等端口就绪即可
+  if (Wait-ServiceUp $Port 45) {
+    Write-Ok "listening on http://127.0.0.1:$Port/"
+    return $true
+  }
+  Write-Bad "not listening after 45s - see $LogFile"
+  return $false
+}
+
+function Stop-ServiceNow {
+  $processId = Get-ListenerPid $Port
+  if ($null -eq $processId) { Write-Note "nothing is listening on $Port"; return $true }
+
+  if (-not (Test-Alive $processId)) {
+    Write-Note "stale listener on $Port (pid $processId is gone)"
+    return $true
+  }
+
+  Write-Step "stopping pid $processId ..."
+  try {
+    Stop-Process -Id $processId -Force -ErrorAction Stop
+  } catch {
+    Write-Bad "cannot stop pid $processId : $($_.Exception.Message)"
+    return $false
+  }
+
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline -and (Test-ServiceUp $Port)) { Start-Sleep -Milliseconds 300 }
+
+  if (Test-ServiceUp $Port) { Write-Note "port $Port still busy (may release shortly)" }
+  else { Write-Ok "stopped" }
+  return $true
+}
+
+function Invoke-Install {
+  if (-not (Test-Path $TrayScript)) { Write-Bad "missing $TrayScript"; return 1 }
+
+  Write-Step "creating autostart shortcut ..."
+
+  # 自启落地为启动文件夹里的 .lnk，指向托盘应用。
+  #
+  # 不用计划任务：Register-ScheduledTask / schtasks 都依赖 CIM/RPC，
+  # 在受限环境会「拒绝访问」；启动文件夹只是文件操作，任何环境都能用，
+  # 也不需要管理员权限。
+  #
+  # 不用 .vbs：VBScript 已被微软标记废弃，Windows Script Host 常被策略禁用
+  # （实测报「加载设置失败（拒绝访问）」）。
+  try {
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($ShortcutPath)
+    $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $shortcut.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass ' +
+      "-File `"$TrayScript`" -Port $Port"
+    # 7 = 最小化；配合 -WindowStyle Hidden，登录时不闪窗口
+    $shortcut.WindowStyle = 7
+    $shortcut.WorkingDirectory = $RepoRoot
+    $shortcut.Description = 'llmproxy - 本地 LLM 汇聚代理（托盘）'
+    $shortcut.IconLocation = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe,0"
+    $shortcut.Save()
+  } catch {
+    Write-Bad "cannot create the shortcut: $($_.Exception.Message)"
+    return 1
+  }
+
+  if (-not (Test-Path $ShortcutPath)) {
+    Write-Bad "shortcut was not created: $ShortcutPath"
+    return 1
+  }
+
+  Write-Ok "autostart enabled"
+  Write-Step "shortcut: $ShortcutPath"
+  Write-Step "log: $LogFile"
+  Write-Step "start now: powershell -File scripts/service/manage.ps1 start"
+  Write-Note "it runs at sign-in (not before). That is what a tray app needs."
+  return 0
+}
+
+function Invoke-Uninstall {
+  Write-Step "removing autostart shortcut ..."
+  if (-not (Test-Path $ShortcutPath)) {
+    Write-Note "not installed: $ShortcutPath does not exist"
+  } else {
+    try {
+      Remove-Item $ShortcutPath -Force
+      Write-Ok "autostart disabled"
+    } catch {
+      Write-Bad "cannot remove the shortcut: $($_.Exception.Message)"
+      return 1
+    }
+  }
+  Write-Note "the running instance (if any) is untouched - use 'stop' for that"
+  return 0
+}
+
+function Invoke-Status {
+  $processId = Get-ListenerPid $Port
+  if ($null -eq $processId) {
+    Write-Note "not running (nothing listening on $Port)"
+  } elseif (-not (Test-Alive $processId)) {
+    Write-Note "stale listener on $Port (pid $processId is gone)"
+  } else {
+    $process = Get-Process -Id $processId
+    $memory = [math]::Round($process.WorkingSet64 / 1MB, 1)
+    Write-Ok "service running - pid $processId, $memory MB"
+    Write-Step "url: http://127.0.0.1:$Port/"
+  }
+
+  $trayPid = Get-TrayPid
+  if ($null -ne $trayPid -and (Test-Alive $trayPid)) {
+    Write-Step "tray: running (pid $trayPid)"
+  } else {
+    Write-Note "tray: not running"
+  }
+
+  if (Test-Path $ShortcutPath) {
+    Write-Step "autostart: enabled ($ShortcutPath)"
+  } else {
+    Write-Note "autostart: not installed"
+  }
+
+  if (Test-Path $LogFile) {
+    $size = [math]::Round((Get-Item $LogFile).Length / 1KB, 1)
+    Write-Step "log: $LogFile ($size KB, updated $((Get-Item $LogFile).LastWriteTime))"
+  } else {
+    Write-Note "no log yet: $LogFile"
+  }
+  return 0
+}
+
+function Invoke-Log {
+  if (-not (Test-Path $LogFile)) { Write-Note "no log yet: $LogFile"; return 1 }
+  Write-Step "last $Lines lines of $LogFile"
+  Write-Host ''
+  # 必须用 Write-Host 而不是直接输出：调用方是 `exit (Invoke-Log)`，
+  # 成功流上的内容会被 exit 的表达式求值吞掉（实测只剩标题、正文全丢）。
+  # 顺带显式指定 UTF8——日志是 UTF-8，5.1 默认按 ANSI 读会乱码。
+  Get-Content $LogFile -Tail $Lines -Encoding UTF8 | ForEach-Object { Write-Host "  $_" }
+  return 0
+}
+
+switch ($Action) {
+  'install' { exit (Invoke-Install) }
+  'uninstall' { exit (Invoke-Uninstall) }
+  'start' { exit $(if (Start-TrayNow) { 0 } else { 1 }) }
+  'stop' { exit $(if (Stop-ServiceNow) { 0 } else { 1 }) }
+  'restart' {
+    [void](Stop-ServiceNow)
+    Start-Sleep -Milliseconds 800
+    exit $(if (Start-TrayNow) { 0 } else { 1 })
+  }
+  'status' { exit (Invoke-Status) }
+  'log' { exit (Invoke-Log) }
+}

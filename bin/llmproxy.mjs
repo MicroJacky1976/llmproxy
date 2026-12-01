@@ -143,16 +143,20 @@ async function commandServe(args, logger) {
   )
   console.log('')
   console.log(`  配置页  ${base}/`)
-  // 每个汇聚点有自己的接入地址与 key，这里只提示去哪看
+  // 统一接入点：所有汇聚点共用一套 BaseUrl + API Key，用 model 区分
   if (list.aggregates.length > 0) {
-    console.log('  接入点')
+    const serviceKey = settings.value.apiKey ?? ''
+    console.log(`  BaseUrl ${base}/v1`)
+    console.log(`  API Key ${serviceKey === '' ? '（未生成）' : `${serviceKey.slice(0, 14)}…`}`)
+    console.log('  model   填下面任意一个：')
     for (const entry of list.aggregates) {
-      console.log(`    ${entry.id.padEnd(12)} ${base}/agg/${encodeURIComponent(entry.id)}/v1`)
+      const label = entry.name && entry.name !== entry.id ? `${entry.id}（${entry.name}）` : entry.id
+      console.log(`    ${label}`)
     }
   }
   console.log('')
-  console.log('  每个汇聚点的 API Key 在配置页对应的卡片上（可直接复制）')
-  console.log(`  兼容路径 ${base}/v1/* 仍可用，按 key 反查所属汇聚点`)
+  console.log('  完整 key 在配置页顶部的「接入信息」里复制')
+  console.log(`  单模型专用入口 ${base}/agg/<id>/v1 仍可用（旧的 agg-… key 也仍被接受）`)
   console.log('')
   console.log('⚠  管理页不鉴权：本机任何进程都能读写配置。只绑回环地址可降低风险。')
   console.log(line)
@@ -293,6 +297,16 @@ async function commandKey(args, logger) {
   try {
     const base = `http://${hostOf()}:${portOf()}`
     const rotate = args.positional[1]
+
+    // `key --service`：轮换所有汇聚点共用的那把 key
+    if (args.flags.service === true) {
+      const saved = settings.rotateServiceKey()
+      console.log('已重置统一的服务级 API Key：')
+      console.log(`  ${saved.apiKey}`)
+      console.log('\n所有汇聚点共用这一把，所有客户端都会立刻收到 401，需同步更新。')
+      return
+    }
+
     if (rotate !== undefined) {
       // `key <id>`：轮换指定汇聚点的 key
       const entry = settings.value.aggregates.find(item => item.id === rotate)
@@ -313,16 +327,26 @@ async function commandKey(args, logger) {
       console.log('还没有汇聚点。用 `node bin/llmproxy.mjs add <id> <provider/model>` 建一个。')
       return
     }
+
+    // 统一接入点：所有汇聚点共用这一套，只有 model 不同
+    const sharedKey = settings.value.apiKey ?? ''
+    console.log('统一接入点（所有汇聚点共用）')
+    console.log(`  BaseUrl   ${base}/v1`)
+    console.log(`  API Key   ${sharedKey === '' ? '（未生成，启动一次服务即会生成）' : sharedKey}`)
+    console.log(`  model     下面任意一个 id`)
+    console.log('')
+
     for (const entry of settings.value.aggregates) {
       const off = entry.enabled === false ? '（已停用）' : ''
-      console.log(`${entry.id}${off}`)
-      console.log(`  BaseUrl   ${base}/agg/${encodeURIComponent(entry.id)}/v1`)
-      console.log(`  API Key   ${entry.apiKey}`)
-      console.log(`  模型名    ${entry.id}`)
+      const label = entry.name && entry.name !== entry.id ? `  ${entry.name}` : ''
+      console.log(`${entry.id}${off}${label}`)
       console.log(`  成员      ${entry.members.map(member => `${member.provider}/${member.model}`).join(', ')}`)
+      // 单模型专用入口：把汇聚点写进路径，适合「一个客户端只用一个模型」
+      console.log(`  专用入口  ${base}/agg/${encodeURIComponent(entry.id)}/v1`)
+      console.log(`  旧 key    ${entry.apiKey}（仅在该专用入口上仍被接受）`)
       console.log('')
     }
-    console.log('轮换某个汇聚点的 key：`node bin/llmproxy.mjs key <id>`')
+    console.log('重置统一 key：`node bin/llmproxy.mjs key --service`')
   } finally {
     await runtime.stop()
   }
