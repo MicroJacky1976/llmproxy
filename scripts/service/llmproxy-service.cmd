@@ -5,13 +5,20 @@ REM ============================================================================
 REM  llmproxy background runner.
 REM
 REM  Launched hidden by the tray app or by manage.ps1. Everything that would
-REM  have gone to the console goes to logs\llmproxy.log instead.
+REM  have gone to the console goes to <data dir>\serve.log instead.
+REM
+REM  The log lives IN THE DATA DIRECTORY on purpose: when you run
+REM  `node bin\llmproxy.mjs serve` from a terminal, credentials, settings
+REM  and output all live in that one place. Background mode must not invent
+REM  a second location - otherwise "where is my data" and "where is my log"
+REM  stop agreeing, and you end up reading a log from a different profile.
 REM
 REM  Deliberate differences from start.bat:
-REM    - NO port fallback. A service must keep a fixed port; silently moving to
-REM      18901 would leave the client pointing at a dead port.
-REM    - Rotates the log when it exceeds LOG_MAX_BYTES, keeping .1 and .2.
-REM    - Falls back to an alternate log name when the default is locked.
+REM    - NO port fallback. A service must keep a fixed port; silently moving
+REM      to 18901 would leave the client pointing at a dead port.
+REM    - Rotates serve.log when it exceeds LOG_MAX_BYTES, keeping .1 and .2.
+REM    - Falls back to serve-alt.log when serve.log is locked by a running
+REM      instance (Windows cmd holds >> files exclusively).
 REM    - ASCII only + CRLF: cmd.exe reads batch files in the OEM code page,
 REM      so non-ASCII comments get split mid-byte, and bare LF breaks goto.
 REM ============================================================================
@@ -25,26 +32,24 @@ REM -- config -------------------------------------------------------------
 REM  Data directory MUST match the one used when running node manually.
 REM  `node bin\llmproxy.mjs serve` with no LLMPROXY_DATA falls back to
 REM  %USERPROFILE%\.llmproxy - so the service uses the same default here.
-REM  Hardcoding a different path silently shows a different set of accounts
-REM  and aggregates, which looks exactly like "my config disappeared".
 if "%LLMPROXY_DATA%"=="" set "LLMPROXY_DATA=%USERPROFILE%\.llmproxy"
 if "%LLMPROXY_PORT%"=="" set "LLMPROXY_PORT=18900"
 REM set "LOG_LEVEL=info"
-set "LOG_DIR=%ROOT%\logs"
 set "LOG_MAX_BYTES=20971520"
 REM -----------------------------------------------------------------------
 
-if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" 2>nul
+REM -- log lives next to the data ------------------------------------------
+if not exist "%LLMPROXY_DATA%" mkdir "%LLMPROXY_DATA%" 2>nul
+set "LOG_DIR=%LLMPROXY_DATA%"
 
-REM -- pick a log file we can actually write -------------------------------
-REM  A previous instance may still hold the default log open. cmd opens
-REM  ">>file" with a share mode that makes a second writer fail, and then
-REM  EVERY later redirect fails too - the runner would exit silently with no
-REM  log at all. Probing first and falling back keeps that failure visible.
-set "LOG_FILE=%LOG_DIR%\llmproxy.log"
+REM  A previous instance may still hold serve.log open. cmd opens ">>file"
+REM  with a share mode that makes a second writer fail, and then EVERY later
+REM  redirect fails too - the runner would exit silently with no log at all.
+REM  Probing first and falling back keeps that failure visible.
+set "LOG_FILE=%LOG_DIR%\serve.log"
 2>nul (>>"%LOG_FILE%" echo.) && goto log_ok
-set "LOG_FILE=%LOG_DIR%\llmproxy-service.log"
-2>nul (>>"%LOG_FILE%" echo.) || set "LOG_FILE=%TEMP%\llmproxy.log"
+set "LOG_FILE=%LOG_DIR%\serve-alt.log"
+2>nul (>>"%LOG_FILE%" echo.) || set "LOG_FILE=%TEMP%\serve.log"
 :log_ok
 
 REM -- rotate when too big (keep .1 and .2) --------------------------------

@@ -54,11 +54,18 @@ $ServiceDir = $PSScriptRoot
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $ServiceDir)
 $Runner = Join-Path $ServiceDir 'llmproxy-service.cmd'
 $TrayScript = Join-Path $ServiceDir 'tray.ps1'
-$LogDir = Join-Path $RepoRoot 'logs'
-$LogFile = Join-Path $LogDir 'llmproxy.log'
+
+# 数据目录先定，日志跟着它走：和命令行运行时的位置保持一致。
+#
+# 命令行跑 `node bin\llmproxy.mjs serve` 时，凭据、settings、checkin 都在
+# 数据目录里，输出打在控制台。后台运行时没有控制台，就把输出写回**同一个
+# 目录**的 serve.log ——而不是在仓库里另造一个 logs\。
+# 这样「数据在哪、日志就在哪」，也不会出现两处日志各说各话。
 if ($DataDir -eq '') { $DataDir = Join-Path $env:USERPROFILE '.llmproxy' }
-$Url = "http://127.0.0.1:$Port/"
+$LogDir = $DataDir
+$LogFile = Join-Path $LogDir 'serve.log'
 $TrayPidFile = Join-Path $LogDir 'tray.pid'
+$Url = "http://127.0.0.1:$Port/"
 
 # 把端口与数据目录**通过环境变量传给子进程**。
 #
@@ -253,7 +260,7 @@ $itemStart.add_Click({
   if (Start-ServiceIfNeeded) {
     $script:notify.ShowBalloonTip(3000, 'llmproxy', "已启动：$Url", 'Info')
   } else {
-    $script:notify.ShowBalloonTip(5000, 'llmproxy', '启动失败，详见 logs\llmproxy.log', 'Error')
+    $script:notify.ShowBalloonTip(5000, 'llmproxy', '启动失败，详见数据目录里的 serve.log', 'Error')
   }
   Update-TrayState
 })
@@ -295,14 +302,9 @@ $itemLog.add_Click({
 })
 $menu.Items.Add($itemLog) | Out-Null
 
-$itemLogDir = New-Object System.Windows.Forms.ToolStripMenuItem '打开日志目录'
-$itemLogDir.add_Click({
-  if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
-  Start-Process explorer.exe -ArgumentList "`"$LogDir`""
-})
-$menu.Items.Add($itemLogDir) | Out-Null
-
-$itemDataDir = New-Object System.Windows.Forms.ToolStripMenuItem '打开数据目录'
+# 日志就在数据目录里，所以只留一个「打开数据目录」即可——
+# 两个菜单项指向同一个文件夹只会让人怀疑是不是还有别的地方。
+$itemDataDir = New-Object System.Windows.Forms.ToolStripMenuItem '打开数据目录（含日志）'
 $itemDataDir.add_Click({ Start-Process explorer.exe -ArgumentList "`"$DataDir`"" })
 $menu.Items.Add($itemDataDir) | Out-Null
 
@@ -328,8 +330,22 @@ $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
 $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem '退出托盘'
 $itemExit.add_Click({
-  # 退出托盘不停止服务：代理是独立进程，关掉图标不该让用户正在用的服务中断。
-  # 要停服务请点「停止」。
+  # 退出托盘要不要连服务一起停？问一次。
+  #
+  # 之前是「静默不停」——理由是代理是独立进程。但实际用起来很困惑：
+  # 用户点了「退出」却发现 18900 端口还被占着，服务悄悄留在后台。
+  # 托盘本来就是这东西的控制器，退出时该给个明确的选择。
+  if (Test-ServiceUp $Port) {
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+      "代理仍在运行（:$Port）。`n`n要一起停止吗？`n`n「是」= 停止代理并退出`n「否」= 只在后台保留代理，退出图标",
+      'llmproxy',
+      [System.Windows.Forms.MessageBoxButtons]::YesNoCancel,
+      [System.Windows.Forms.MessageBoxIcon]::Question)
+
+    if ($answer -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
+    if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) { [void](Stop-ServiceIfRunning) }
+  }
+
   $script:notify.Visible = $false
   $script:notify.Dispose()
   [System.Windows.Forms.Application]::Exit()
@@ -396,7 +412,7 @@ if (-not $NoAutoStart) {
     if (Start-ServiceIfNeeded) {
       $notify.ShowBalloonTip(3000, 'llmproxy', "已启动：$Url", 'Info')
     } else {
-      $notify.ShowBalloonTip(5000, 'llmproxy', '启动失败，详见 logs\llmproxy.log', 'Error')
+      $notify.ShowBalloonTip(5000, 'llmproxy', '启动失败，详见数据目录里的 serve.log', 'Error')
     }
   }
 }

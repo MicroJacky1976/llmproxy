@@ -52,15 +52,18 @@ $ServiceDir = $PSScriptRoot
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $ServiceDir)
 $Runner = Join-Path $ServiceDir 'llmproxy-service.cmd'
 $TrayScript = Join-Path $ServiceDir 'tray.ps1'
-$LogDir = Join-Path $RepoRoot 'logs'
-$LogFile = Join-Path $LogDir 'llmproxy.log'
-$TrayPidFile = Join-Path $LogDir 'tray.pid'
 if ($StartupDir -eq '') { $StartupDir = [Environment]::GetFolderPath('Startup') }
 $ShortcutPath = Join-Path $StartupDir 'llmproxy.lnk'
 
 # 数据目录必须与用户实际在用的那个一致。留空即与 `node bin\llmproxy.mjs serve`
 # 的默认值相同，避免「服务显示的是另一套配置」这种假性数据丢失。
 if ($DataDir -eq '') { $DataDir = Join-Path $env:USERPROFILE '.llmproxy' }
+
+# 日志跟着数据目录走，与命令行运行时的位置一致（同一个档、同一处）。
+# 不在仓库里另造 logs\ —— 那会让「数据在哪」和「日志在哪」分裂成两回事。
+$LogDir = $DataDir
+$LogFile = Join-Path $LogDir 'serve.log'
+$TrayPidFile = Join-Path $LogDir 'tray.pid'
 
 # ── 输出 ──────────────────────────────────────────────────────────────────────
 
@@ -104,15 +107,15 @@ function Wait-ServiceUp([int]$port, [int]$seconds = 45) {
 # 从日志里读出「正在跑的实例用的是哪个数据目录」。
 #
 # 运行器每次启动都会记 `data dir : <路径>`。日志可能有两个：
-# 默认的 llmproxy.log，以及主日志被占用时的 llmproxy-service.log
-# （上一个实例仍持有文件时，新实例只能回落到备用名）。所以两个都要看，
-# 取**最近被写过**的那一个里的最后一条记录。
+# 默认的 serve.log，以及它被占用时的 serve-alt.log（上一个实例仍持有文件时，
+# 新实例只能回落到备用名）。所以两个都要看，取**最近被写过**的那一个里的
+# 最后一条记录。
 #
 # 返回 $null 表示读不到（没日志、或全被别的进程锁着）。
 function Get-RunningDataDir {
   $candidates = @(
-    (Join-Path $LogDir 'llmproxy.log'),
-    (Join-Path $LogDir 'llmproxy-service.log')
+    (Join-Path $LogDir 'serve.log'),
+    (Join-Path $LogDir 'serve-alt.log')
   )
 
   $best = $null

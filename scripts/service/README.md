@@ -40,9 +40,8 @@ scripts\service\llmproxy.cmd start
 ──────────────────
 启动 / 停止 / 重启
 ──────────────────
-查看日志             ← 用记事本打开 logs\llmproxy.log
-打开日志目录
-打开数据目录
+查看日志             ← 记事本打开 <数据目录>\serve.log
+打开数据目录（含日志）
 ──────────────────
 ✓ 开机自启           ← 点一下切换
 ──────────────────
@@ -107,24 +106,46 @@ scripts\service\llmproxy.cmd start -DataDir "D:\Code\LLMProxy\.data"
 
 ## 日志
 
-所有原本打在控制台的内容都进了 `logs\llmproxy.log`：
+**日志就在数据目录里**，和命令行运行时完全一致：
 
 ```
-logs\llmproxy.log        当前日志
-logs\llmproxy.log.1      上一次（超过 20 MB 时轮转）
-logs\llmproxy.log.2      上上次
-logs\llmproxy-service.log  主日志被占用时的备用名（见下）
+<数据目录>\serve.log        当前日志
+<数据目录>\serve.log.1      上一次（超过 20 MB 时轮转）
+<数据目录>\serve.log.2      上上次
+<数据目录>\serve-alt.log    主日志被占用时的备用名（见下）
+<数据目录>\tray.pid         托盘进程的 PID
+```
+
+数据目录默认是 `%USERPROFILE%\.llmproxy`，所以正常情况下：
+
+```
+C:\Users\你\.llmproxy\serve.log
+```
+
+> 服务**不再**在仓库里创建 `logs\`。凭据、settings、签到状态、日志都在数据目录
+> 一处——「数据在哪、日志就在哪」。两处分家会让你读错日志：明明页面显示的是
+> A 档，日志却是 B 档写的，排查时极易被误导。
+
+日志头三行会自报身份，出问题时先看它：
+
+```
+============================================================
+[周二 2026/12/01 15:12:55.36] starting llmproxy
+  data dir : D:\Code\LLMProxy\.data
+  port     : 18963
+  log file : D:\Code\LLMProxy\.data\serve.log
+============================================================
 ```
 
 **日志被占用时会发生什么**
 
 Windows 上 cmd 的 `>>` 重定向会锁住文件。若上一个实例还在跑（它持有
-`llmproxy.log`），新实例的每一次重定向都会失败——包括那句「端口已被占用」，
+`serve.log`），新实例的每一次重定向都会失败——包括那句「端口已被占用」，
 于是它**静默退出，日志里什么都没有**。
 
-运行器的处理：启动时先探测能否写 `llmproxy.log`，不能就自动改用
-`llmproxy-service.log`，再不能就用 `%TEMP%\llmproxy.log`。
-`status` 会同时看这两个文件，取最近写入的那条来判断实际在用的数据目录。
+运行器的处理：启动时先探测能否写 `serve.log`，不能就自动改用
+`serve-alt.log`（同一目录），再不能就用 `%TEMP%\serve.log`。
+`status` 会同时看前两个文件，取最近写入的那条来判断实际在用的数据目录。
 
 日志是 **UTF-8**。用记事本或 `Get-Content -Encoding UTF8` 看都正常；
 如果你在 Windows PowerShell 5.1 里直接 `Get-Content`，中文会显示成乱码——

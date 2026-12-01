@@ -647,7 +647,24 @@ test('status 能发现「服务用的不是我配的目录」', () => {
   assert.match(manage, /function Get-RunningDataDir/, 'status must read the data dir from the log')
   assert.match(manage, /MISMATCH/, 'status must warn loudly on mismatch')
   // 主日志可能被上一个实例锁着，备用日志也要看
-  assert.match(manage, /llmproxy-service\.log/, 'the fallback log must be considered too')
+  assert.match(manage, /serve-alt\.log/, 'the fallback log must be considered too')
+})
+
+test('日志写进数据目录，不另建仓库级 logs\\', () => {
+  // 和命令行运行一致：凭据、settings、日志都在数据目录一处。
+  // 分家会让你读错日志（页面显示 A 档，日志却来自 B 档）。
+  const runner = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'), 'utf8')
+  assert.match(runner, /set "LOG_DIR=%LLMPROXY_DATA%"/, 'the log dir must be the data dir')
+  assert.match(runner, /set "LOG_FILE=%LOG_DIR%\\serve\.log"/, 'the log file must be serve.log')
+
+  for (const name of ['tray.ps1', 'manage.ps1']) {
+    const text = fs.readFileSync(path.join(SERVICE_DIR, name), 'utf8')
+    assert.match(text, /\$LogDir = \$DataDir/, `${name} must put the log in the data dir`)
+    assert.match(text, /'serve\.log'/, `${name} must use serve.log`)
+    // 不允许再有指向仓库 logs 目录的活代码
+    const withoutComments = text.replace(/^\s*#.*$/gm, '')
+    assert.doesNotMatch(withoutComments, /Join-Path \$RepoRoot 'logs'/, `${name} must not use a repo logs dir`)
+  }
 })
 
 test('日志被占用时回落到备用文件，而不是静默退出', () => {
@@ -655,6 +672,6 @@ test('日志被占用时回落到备用文件，而不是静默退出', () => {
   // 连「端口已占用」都写不出去 → 静默退出、无任何痕迹。
   const runner = fs.readFileSync(path.join(SERVICE_DIR, 'llmproxy-service.cmd'), 'utf8')
   assert.match(runner, /goto log_ok/, 'it must probe writability first')
-  assert.match(runner, /llmproxy-service\.log/, 'it must fall back to an alternate log name')
-  assert.match(runner, /%TEMP%\\\\llmproxy\.log|%TEMP%\\llmproxy\.log/, 'and finally to TEMP')
+  assert.match(runner, /serve-alt\.log/, 'it must fall back to an alternate name in the same dir')
+  assert.match(runner, /%TEMP%\\serve\.log/, 'and finally to TEMP')
 })
