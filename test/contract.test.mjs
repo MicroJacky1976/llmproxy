@@ -675,3 +675,22 @@ test('日志被占用时回落到备用文件，而不是静默退出', () => {
   assert.match(runner, /serve-alt\.log/, 'it must fall back to an alternate name in the same dir')
   assert.match(runner, /%TEMP%\\serve\.log/, 'and finally to TEMP')
 })
+
+test('汇聚点的 id 不会被名称挤掉（宽度按最宽子元素取）', () => {
+  // 实测 bug：列宽被「名称」那一行决定（13px 的 fast ≈ 28px），
+  // 而 id 是 10.5px 等宽 + 6px 内边距，需要更多 → 被裁成 "fa…"。
+  // cheap 恰好够宽所以看起来正常，这种「部分正常」最容易漏掉。
+  const CSS = fs.readFileSync(path.join(process.cwd(), 'ui', 'app.css'), 'utf8')
+  const start = CSS.indexOf('.group-ident {')
+  assert.ok(start > 0, '.group-ident must exist')
+  const rule = CSS.slice(start, start + 700)
+
+  assert.match(rule, /width:\s*max-content/, 'the column must size to its widest child')
+  assert.match(rule, /max-width:\s*260px/, 'a ceiling keeps very long names from stretching the row')
+  // 负外边距会让 hover 底色越出列宽，和 max-content 一起算不准
+  assert.doesNotMatch(rule, /margin-left:\s*-3px/, 'no negative margin on the id')
+
+  const idStart = CSS.indexOf('.group-id {')
+  const idRule = CSS.slice(idStart, idStart + 400)
+  assert.doesNotMatch(idRule, /margin-left:\s*-3px/, 'the id must not use a negative margin')
+})

@@ -835,6 +835,19 @@ button.hidden { display: none; }
   gap: 1px;
   min-width: 0;
   flex: 0 1 auto;
+
+  /*
+   * 关键：这一列必须按**最宽的子元素**定宽。
+   *
+   * 默认它是 flex 项、基础宽度来自 max-content，但列宽会被「名称」那一行
+   * 决定（13px 的 fast ≈ 28px），而 id 用 10.5px 等宽再加 6px 内边距需要更多，
+   * 于是 id 被裁成 "fa…"。cheap 恰好够宽所以看起来正常——这种「部分正常」
+   * 最容易漏掉。
+   *
+   * max-content 让列宽取两者的最大值；上限防止超长名称把整行撑开。
+   */
+  width: max-content;
+  max-width: 260px;
 }
 
 .group-name {
@@ -845,6 +858,7 @@ button.hidden { display: none; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
 }
 .group-name.off { color: var(--muted); }
 
@@ -857,11 +871,10 @@ button.hidden { display: none; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  width: fit-content;
   max-width: 100%;
-  border-radius: 4px;
+  /* 内边距让 hover 底色不贴住字形；宽度已由父级的 max-content 计入 */
   padding: 0 3px;
-  margin-left: -3px;
+  border-radius: 4px;
   transition: color .12s ease, background .12s ease;
 }
 .group-id:hover { color: var(--accent); background: var(--panel-2); }
