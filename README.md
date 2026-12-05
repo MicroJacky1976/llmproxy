@@ -19,16 +19,52 @@ export OPENAI_API_KEY=<node bin/llmproxy.mjs key>
 # model 填你在配置页里定义的 ID，例如 fast
 ```
 
+## 对外接口
+
+一个 BaseUrl、一把 Key，用请求体里的 `model` 选汇聚点。同时支持两种协议：
+
+| 路径 | 协议 | 说明 |
+|---|---|---|
+| `GET /v1/models` | OpenAI | 模型清单（免鉴权） |
+| `POST /v1/chat/completions` | OpenAI Chat Completions | 最通用 |
+| `POST /v1/responses` | OpenAI Responses | 新版 SDK、Codex CLI 这类客户端 |
+
+`/v1` 前缀可省略：`/models`、`/chat/completions`、`/responses` 同样可用
+（不同客户端对 `base_url` 该不该带 `/v1` 的约定相反）。单模型专用入口
+`/agg/<id>/v1/...` 仍然保留。
+
+### Responses API 的支持范围
+
+支持**无状态**子集，足以跑通普通对话与多轮工具会话：
+
+- `input`：字符串，或条目数组（`message` / `function_call` / `function_call_output`）
+- `instructions` → system 提示；`developer` 角色等同 `system`
+- `tools` 里 `type: "function"` 的工具（扁平结构 `{name, description, parameters}`）
+- `max_output_tokens`、`reasoning.effort`、`stream`
+- 流式走**具名事件**：`response.created` → `response.output_item.added` →
+  `response.output_text.delta` / `response.function_call_arguments.delta` →
+  `response.output_item.done` → `response.completed`
+
+**明确不支持**：
+
+| 项 | 原因 |
+|---|---|
+| `previous_response_id` | 需要服务端保存历史。我们是无状态代理，收了也接不上，直接返回 400 |
+| `web_search` / `file_search` / `computer_use` | 这些是 OpenAI 侧的能力，转发不了 |
+| `type: "custom"` 自由格式工具 | 暂未实现（后续版本） |
+
+工具调用的往返按 Responses 的 `function_call` / `function_call_output` 条目映射，
+所以多轮工具会话可以接续——**历史要由客户端放在 `input` 里带上来**。
+
 ## 最省事的启动方式
 
 **双击 `start.bat`**。它固定了数据目录、会自动避开被占用的端口、出错时停住窗口让你看报错。
 
-开机自启：
+开机自启：托盘应用 + 启动文件夹快捷方式，详见
+[`scripts/service/README.md`](scripts/service/README.md)。
 
-```powershell
-schtasks /create /tn llmproxy /tr "D:\Code\LLMProxy\start.bat" /sc onlogon
-# 删除： schtasks /delete /tn llmproxy /f
-```
+> 旧的 `schtasks /create ... start.bat` 方式已不再推荐：它会弹一个常驻黑窗口，
+> 而现在的托盘方案带状态图标、日志重定向与一键停启。
 
 `start.bat` 的两个细节都来自实测踩坑：
 

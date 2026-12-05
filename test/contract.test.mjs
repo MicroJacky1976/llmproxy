@@ -694,3 +694,30 @@ test('汇聚点的 id 不会被名称挤掉（宽度按最宽子元素取）', (
   const idRule = CSS.slice(idStart, idStart + 400)
   assert.doesNotMatch(idRule, /margin-left:\s*-3px/, 'the id must not use a negative margin')
 })
+
+// ── Responses API 的路由 ─────────────────────────────────────────────────────
+
+test('/v1/responses 已接上路由与处理函数', () => {
+  const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
+  // 两个分支都要认：统一入口（用 body.model 选路）与显式路径（/agg/<id>/v1）
+  const hits = SERVER.match(/rest === '\/v1\/responses'/g) ?? []
+  assert.ok(hits.length >= 2, '两条路由分支都必须接受 /v1/responses')
+  assert.match(SERVER, /function handleResponses\(/, 'must have a dedicated handler')
+  assert.match(SERVER, /rest === '\/v1\/responses' \? handleResponses : handleCompletions/,
+    'must dispatch to handleResponses for that path')
+})
+
+test('/responses（不带 /v1）也归一化到统一入口', () => {
+  // 客户端对 base_url 的约定不一：有的填 host/v1，有的填 host 并自带 /v1。
+  const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
+  assert.match(SERVER, /pathname === '\/responses'/, 'the no-/v1 alias must be accepted')
+})
+
+test('Responses 的请求体只读一次：路由层读到后传给 handleResponses', () => {
+  const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
+  const start = SERVER.indexOf('async function handleResponses(')
+  assert.ok(start > 0)
+  const body = SERVER.slice(start, start + 900)
+  assert.match(body, /preReadBody !== undefined && preReadBody !== null/,
+    'handleResponses must accept a pre-read body')
+})
