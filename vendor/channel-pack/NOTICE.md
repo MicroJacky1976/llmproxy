@@ -60,7 +60,7 @@ rm -rf vendor/channel-pack/node_modules
 | 改动 | 脚本 | 原因 |
 | --- | --- | --- |
 | Gemini OAuth client 改为环境变量注入 | `scripts/strip-vendor-secrets.mjs` | GitHub push protection 拦截 `GOCSPX-…` 形态的字符串；需要时用 `LLMPROXY_GEMINI_CLIENT_ID` / `LLMPROXY_GEMINI_CLIENT_SECRET` 提供 |
-| TRAE 账号级轮换增强 | `scripts/patch-vendor-trae-accounts.mjs` | ① 单次请求最多试 3 个账号 → 32 个（受实际账号数限制）；② 全部账号被软限流时，池子返回「恢复最早」的那个兜底尝试，而不是直接抛「所有账号均不可用」 |
+| TRAE 账号级轮换增强 | `scripts/patch-vendor-trae-accounts.mjs` | ① 单次请求最多试 3 个账号 → 32 个；② 全部账号被软限流时，池子返回「恢复最早」的那个兜底尝试；③ 软限流最多试 2 个账号就停（撞更多不会成功，只会延长它们的窗口）；④ 限流窗口 60s → 5min → 15min → 1h 递增，不再每次都写死 1 小时 |
 
 第二个改动的背景：TRAE 的 4011 是**软限流**（请求太密），不是额度耗尽。
 上游不告诉真实重置时间，包内按 `TRAE_RATE_LIMIT_FALLBACK_MS = 1h` 估算。

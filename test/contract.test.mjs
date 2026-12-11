@@ -848,3 +848,34 @@ test('错误信息要提到「已停用」的成员', () => {
   assert.match(POLLER, /已停用/, '文案要明确说出「已停用」')
   assert.match(POLLER, /在配置页启用/, '还要告诉用户怎么恢复')
 })
+
+test('pack 补丁：软限流最多试 2 个账号', () => {
+  // 撞第 3~5 个账号不会成功——限流是账号级的——只会延长它们的窗口。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  assert.match(PACK, /let softHits = lastKind === "soft-rate" \? 1 : 0;/, '非流式要有软限流计数')
+  assert.match(PACK, /if \(softHits >= 2\) break;/, '非流式撞够 2 个就停')
+  assert.match(PACK, /let softRotateHits = 0;/, '流式要有软限流计数')
+  assert.match(PACK, /if \(softRotateHits >= 2\) throw new LlmError8/, '流式撞够 2 个就停')
+})
+
+test('pack 补丁：限流窗口递增而不是固定 1 小时', () => {
+  // 每次撞 4011 都把窗口设成「现在 + 1 小时」，Agent 重试一次就往后退一次。
+  // 现在按连续命中次数递增：60s → 5min → 15min → 1h。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  assert.match(PACK, /var TRAE_RATE_LIMIT_STEPS_MS = \[6e4, 3e5, 9e5, 36e5\];/, '必须有递增档位')
+  assert.match(PACK, /async noteTraeRateLimit\(accountId, modelId, kind\)/, '必须有递增窗口方法')
+  const calls = PACK.match(/noteTraeRateLimit\(/g) ?? []
+  assert.ok(calls.length >= 3, `应有 1 定义 + 2 调用，实际 ${calls.length}`)
+  // 两处换号点都不该再直接写死 1 小时
+  const fixed = PACK.match(/Date\.now\(\) \+ TRAE_RATE_LIMIT_FALLBACK_MS/g) ?? []
+  assert.equal(fixed.length, 0, '换号点不应再写死 "现在 + 1 小时"')
+})
+
+test('限流窗口在成员级也会递增（我们自己的 poller）', () => {
+  // 账号级窗口决定「包内还试不试」；界面上的「恢复时刻」来自成员级阻断，
+  // 两处都要递增，否则用户看到的仍是「等一小时」。
+  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
+  assert.match(POLLER, /const RATE_LIMIT_STEPS_MS = \[60_000, 5 \* 60_000, 15 \* 60_000, 60 \* 60_000\]/)
+  assert.match(POLLER, /rateLimitWindowMs\(memberKey\)/, '必须有递增计算')
+  assert.match(POLLER, /this\.rateLimitStrikes\?\.delete\(key\)/, '成功交付后要清零计数')
+})

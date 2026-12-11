@@ -206,16 +206,160 @@ replaceExact(
           }`,
 )
 
-if (text === before) {
-  console.log('\n无需改动（全部已打过）')
-  process.exit(0)
+if (text !== before) fs.writeFileSync(FILE, text, 'utf8')
+
+// ── 第二批：限流窗口递增 + 软限流换号封顶 ────────────────────────────────────
+//
+// 背景：`updateModelRateLimit` 会「不让窗口变短」，所以每撞一次 4011 都把窗口
+// 推到「现在 + 1 小时」。Agent 每重试一次就往后退一次，越撞越久。
+//
+// 现在的策略：
+//   - 第一次 60 秒，之后 5 分钟 → 15 分钟 → 1 小时（按同一账号同一模型连续撞计）
+//   - 软限流最多试 2 个账号就停：撞第 3~5 个不会成功，只会延长它们的窗口
+//   - auth / quota 仍然遍历全池（那是真换号，有意义）
+text = fs.readFileSync(FILE, 'utf8')
+const beforeSecond = text
+
+// 1) 递增窗口的档位常量
+replaceExact(
+  '限流窗口档位常量',
+  'var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;',
+  'var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;\n'
+  + '// 软限流的递增窗口：60s → 5min → 15min → 1h。\n'
+  + '// 上游不给真实重置时间，先短后长比一律 1 小时更接近事实。\n'
+  + 'var TRAE_RATE_LIMIT_STEPS_MS = [6e4, 3e5, 9e5, 36e5];',
+)
+
+// 2) 账号池新增 noteTraeRateLimit：按连续命中次数选窗口
+const SWEEP_ANCHOR = '  async sweepExpiredRateLimits() {'
+if (text.includes('noteTraeRateLimit(accountId, modelId, kind)')) {
+  console.log('  noteTraeRateLimit: 已存在，跳过')
+} else {
+  if (!text.includes(SWEEP_ANCHOR)) {
+    console.error('\n✗ 找不到 sweepExpiredRateLimits 锚点')
+    process.exit(1)
+  }
+  const method = `  /**
+   * 记录一次限流，并按**连续命中次数**选择窗口长度。
+   *
+   * 与 updateModelRateLimit 的区别：那个是「设置某个时刻」，调用方每次都给
+   * 「现在 + 1 小时」，于是每撞一次窗口就往后跳一小时。这里按次数递增：
+   * 第一次 60 秒，连续撞才升到 5 分钟、15 分钟、1 小时。
+   *
+   * 计数只在内存里：进程重启就归零。限流本来就是短时现象，
+   * 重启后按 60 秒重新估比沿用旧的长窗口更合理。
+   */
+  async noteTraeRateLimit(accountId, modelId, kind) {
+    const now = Date.now();
+    const strikes = this.rateLimitStrikes ?? (this.rateLimitStrikes = /* @__PURE__ */ new Map());
+    const key = \`\${accountId}/\${modelId}\`;
+    const prev = strikes.get(key);
+    const nextStrikes = prev !== void 0 && prev.until > now ? prev.strikes + 1 : 1;
+    const steps = TRAE_RATE_LIMIT_STEPS_MS;
+    const windowMs = kind === "soft-rate" ? steps[Math.min(nextStrikes - 1, steps.length - 1)] : TRAE_RATE_LIMIT_FALLBACK_MS;
+    const until = now + windowMs;
+    strikes.set(key, { strikes: nextStrikes, until });
+    await this.updateModelRateLimit(accountId, modelId, until);
+    this.ctx.logger?.info?.(
+      \`[channel-pack] 限流窗口: 账号 \${accountId} 模型 \${modelId} 第 \${nextStrikes} 次 \${Math.round(windowMs / 1000)}s\`
+    );
+  }
+  /** 清理已过期的重置时间记录 */
+  async sweepExpiredRateLimits() {
+`
+  text = text.replace(SWEEP_ANCHOR, method)
+  applied.push('注入 noteTraeRateLimit')
+  console.log('  注入 noteTraeRateLimit: 已插入')
 }
 
-fs.writeFileSync(FILE, text, 'utf8')
-console.log(`\n已写入 ${path.relative(process.cwd(), FILE)}`)
-console.log(`改动数：${applied.length}`)
+// 3) 两处限流记录改走递增窗口
+replaceExact(
+  '非流式限流窗口递增',
+  `          if (currentAccountId && recordsTraeRateLimit(lastKind)) {
+            await this.options.accountPool.updateModelRateLimit(
+              currentAccountId,
+              options.model,
+              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
+            );
+          }`,
+  `          if (currentAccountId && recordsTraeRateLimit(lastKind)) {
+            await this.options.accountPool.noteTraeRateLimit(
+              currentAccountId,
+              options.model,
+              lastKind
+            );
+          }`,
+)
+
+replaceExact(
+  '流式限流窗口递增',
+  `          if (currentAccountId.length > 0) {
+            await this.options.accountPool.updateModelRateLimit(
+              currentAccountId,
+              options.model,
+              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
+            );
+          }`,
+  `          if (currentAccountId.length > 0) {
+            await this.options.accountPool.noteTraeRateLimit(
+              currentAccountId,
+              options.model,
+              /4011/.test(String(error.message)) ? "soft-rate" : "quota-exceeded"
+            );
+          }`,
+)
+
+// 4) 软限流换号封顶：一次请求最多试 2 个账号
+replaceExact(
+  '非流式软限流封顶',
+  '        const maxRotate = TRAE_MAX_ROTATE - 1;',
+  '        const maxRotate = TRAE_MAX_ROTATE - 1;\n'
+  + '        // 软限流是账号级的：撞第 3~5 个不会成功，只会延长它们的窗口\n'
+  + '        let softHits = lastKind === "soft-rate" ? 1 : 0;',
+)
+
+replaceExact(
+  '非流式软限流计数',
+  `          lastKind = classifyTraeError(response.status, errorText);
+          if (!shouldRotateTraeAccount(lastKind)) break;`,
+  `          lastKind = classifyTraeError(response.status, errorText);
+          if (lastKind === "soft-rate") {
+            softHits += 1;
+            if (softHits >= 2) break;
+          }
+          if (!shouldRotateTraeAccount(lastKind)) break;`,
+)
+
+replaceExact(
+  '流式软限流计数变量',
+  '    let rotateBudget = TRAE_MAX_ROTATE - 1;',
+  '    let rotateBudget = TRAE_MAX_ROTATE - 1;\n'
+  + '    // 软限流最多试 2 个账号（见 noteTraeRateLimit 的注释）\n'
+  + '    let softRotateHits = 0;',
+)
+
+replaceExact(
+  '流式软限流封顶',
+  `          if (options.signal?.aborted) throw error;
+          rotateBudget -= 1;`,
+  `          if (options.signal?.aborted) throw error;
+          if (/4011/.test(String(error.message))) {
+            softRotateHits += 1;
+            if (softRotateHits >= 2) throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          }
+          rotateBudget -= 1;`,
+)
+
+if (text !== beforeSecond) {
+  fs.writeFileSync(FILE, text, 'utf8')
+  console.log(`\n第二批已写入，改动 ${applied.length} 处`)
+} else {
+  console.log('\n第二批无需改动（全部已打过）')
+}
+
 console.log('\n策略现在是：')
 console.log('  1. 优先用没被限流的账号')
-console.log('  2. 一个被限流就换下一个')
+console.log('  2. 一个被限流就换下一个（软限流最多试 2 个）')
 console.log('  3. 全部被限流时，用恢复最早的那个再试一次')
-console.log(`  4. 单次请求最多换 ${32 - 1} 次号（受实际账号数限制）`)
+console.log('  4. 限流窗口 60s → 5min → 15min → 1h 递增，不再每次都 1 小时')
+

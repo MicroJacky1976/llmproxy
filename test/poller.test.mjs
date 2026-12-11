@@ -441,16 +441,28 @@ test('restoreUntil: quota / auth / 未知 都到下一个本地零点', () => {
   }
 })
 
-test('restoreUntil: rate_limit 按 1 小时算（不是每日额度）', () => {
-  // 依据实测：channel-pack 遇到 trae 的 "exceeded the quota (code=4008)" 时
-  // 记的是「限流，1 小时后重置」。若我们统一封到次日零点，就多封了 22 小时——
-  // 明明一小时后可用却整天不用，这正是「不要一直换 LLM」的反面。
+test('restoreUntil: rate_limit 从 60 秒起递增（不再是固定 1 小时）', () => {
+  // 上游不给真实重置时间。原来一律写死 1 小时，实测后果是：
+  // 一个只被限流几十秒的账号在界面上停用一小时，看起来像「这渠道废了」。
+  // 现在按连续命中次数递增：60s → 5min → 15min → 1h。
   const table = stickyTable([{ provider: 'p1', model: 'a' }])
-  const before = Date.now()
-  const until = table.restoreUntil({ failover: {} }, 'rate_limit')
-  const expected = before + 3600 * 1000
-  assert.ok(Math.abs(until - expected) < 1000, 'rate_limit restores in one hour')
-  assert.ok(until < nextMidnight(), 'which is sooner than the next midnight')
+  const key = 'fast/p1/a'
+
+  const first = table.restoreUntil({ failover: {} }, 'rate_limit', key)
+  assert.ok(Math.abs(first - (Date.now() + 60_000)) < 1500, '首次限流应只等 60 秒')
+
+  // 窗口还没过就再被限 → 升一档
+  const second = table.restoreUntil({ failover: {} }, 'rate_limit', key)
+  assert.ok(Math.abs(second - (Date.now() + 5 * 60_000)) < 1500, '连续第二次应升到 5 分钟')
+
+  const third = table.restoreUntil({ failover: {} }, 'rate_limit', key)
+  assert.ok(Math.abs(third - (Date.now() + 15 * 60_000)) < 1500, '连续第三次应升到 15 分钟')
+
+  const fourth = table.restoreUntil({ failover: {} }, 'rate_limit', key)
+  assert.ok(Math.abs(fourth - (Date.now() + 60 * 60_000)) < 1500, '连续第四次应封顶 1 小时')
+
+  // 但无论如何都比「次日零点」近得多
+  assert.ok(fourth < nextMidnight(), '限流恢复应早于次日零点')
 })
 
 test('restoreUntil: failover.hours 覆盖按类型的推断', () => {
@@ -582,8 +594,9 @@ test('block: 读不出恢复时刻时退回按类型的默认值', () => {
   const table = stickyTable([{ provider: 'p1', model: 'a' }])
   const result = table.block('fast', { provider: 'p1', model: 'a' }, 'rate_limit', 'too many requests')
   assert.equal(result.source, 'policy')
-  const hours = (result.until - Date.now()) / 3600 / 1000
-  assert.ok(Math.abs(hours - 1) < 0.05, 'rate_limit falls back to one hour')
+  // rate_limit 现在从 60 秒起递增，不再是固定 1 小时
+  const seconds = (result.until - Date.now()) / 1000
+  assert.ok(Math.abs(seconds - 60) < 2, `rate_limit 首次应只等约 60 秒，实际 ${seconds.toFixed(0)} 秒`)
 })
 
 test('normalizeFailover: 合法小时保留，非法值直接丢弃', () => {
