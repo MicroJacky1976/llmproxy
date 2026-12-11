@@ -773,3 +773,32 @@ test('HTTP 层把 CONTEXT_TOO_LONG 翻成 400 而不是 502', () => {
   assert.match(body, /status: 400/, 'must answer 400')
   assert.match(body, /invalid_request_error/, 'and label it as a request error')
 })
+
+test('classifyError：中文的「余额不足 / 充值」也归为 quota', () => {
+  // 实测原话（raccoon）：积分余额不足，请充值后重试
+  // 之前漏了这条，被归成 unknown —— 于是成员不被隔离，每次请求都先撞一遍。
+  const cases = [
+    'raccoon: 积分余额不足，请充值后重试',
+    '积分不足',
+    '余额不足',
+    '余额不够，请充值',
+    '额度已用尽',
+    'insufficient balance',
+    'insufficient credits',
+    'out of credits',
+    'quota exceeded',
+  ]
+  for (const message of cases) {
+    assert.equal(classifyError(new Error(message)), 'quota', `${message} 应归为 quota`)
+  }
+})
+
+test('classifyError：402 也归为 quota', () => {
+  assert.equal(classifyError(Object.assign(new Error('payment required'), { status: 402 })), 'quota')
+})
+
+test('classifyError：quota 与 context_length 不会互相抢占', () => {
+  // 「tokens」这个词不该被当成额度；「余额不足」也不该被当成上下文超限
+  assert.equal(classifyError(new Error('prompt is too long: 200000 tokens > 131072 maximum')), 'context_length')
+  assert.equal(classifyError(new Error('余额不足')), 'quota')
+})
