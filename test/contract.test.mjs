@@ -802,3 +802,37 @@ test('classifyError：quota 与 context_length 不会互相抢占', () => {
   assert.equal(classifyError(new Error('prompt is too long: 200000 tokens > 131072 maximum')), 'context_length')
   assert.equal(classifyError(new Error('余额不足')), 'quota')
 })
+
+// ── 渠道包补丁：TRAE 账号级轮换 ──────────────────────────────────────────────
+
+test('pack 补丁：TRAE 换号次数上限已提高', () => {
+  // 上游默认 3，5 个账号时后两个永远没机会。配合 tried 集合，实际次数受账号数限制。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  const match = /var TRAE_MAX_ROTATE = (\d+);/.exec(PACK)
+  assert.notEqual(match, null, 'TRAE_MAX_ROTATE 必须存在')
+  assert.ok(Number(match[1]) >= 16, `实际上限 ${match[1]}，应 ≥16 才够遍历账号池`)
+})
+
+test('pack 补丁：账号池在全部限流时给出兜底账号', () => {
+  // 上游行为：全被限流 → return null → 适配器抛「所有账号均不可用」。
+  // 补丁后：返回「恢复最早」的那个再试一次，因为 1 小时窗口只是本地估算。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  assert.match(PACK, /getLeastRateLimitedAccount\(provider, modelId, excludeAccountIds\)/,
+    '必须注入兜底方法')
+  assert.match(PACK, /if \(candidates\.length === 0\) return this\.getLeastRateLimitedAccount/,
+    '账号池的「无可用账号」分支必须走兜底')
+})
+
+test('pack 补丁：两处换号点也回退', () => {
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  const calls = PACK.match(/this\.options\.accountPool\.getLeastRateLimitedAccount\(/g) ?? []
+  assert.ok(calls.length >= 2, `换号点回退应有 2 处，实际 ${calls.length}`)
+})
+
+test('pack 补丁脚本存在且幂等（可重跑）', () => {
+  const file = path.join(process.cwd(), 'scripts', 'patch-vendor-trae-accounts.mjs')
+  assert.ok(fs.existsSync(file), '补丁脚本必须入库')
+  const source = fs.readFileSync(file, 'utf8')
+  assert.match(source, /已打过，跳过/, '必须能识别「已打过」')
+  assert.match(source, /找不到锚点/, '锚点缺失时必须报错，不能静默跳过')
+})

@@ -30593,7 +30593,10 @@ var AccountPool = class {
       const resetAt = a.modelRateLimits[modelId];
       return resetAt === void 0 || resetAt === 0 || Date.now() >= resetAt;
     });
-    if (candidates.length === 0) return null;
+    // 全部账号都被软限流：退而返回「恢复最早」的那个。
+    // 那个 1 小时窗口只是本地估算（TRAE_RATE_LIMIT_FALLBACK_MS），
+    // 上游并不保证，真实限制往往短得多；再试一次比直接判死更接近事实。
+    if (candidates.length === 0) return this.getLeastRateLimitedAccount(provider, modelId, excludeAccountIds);
     const failures = [];
     for (const entry of candidates) {
       let resolved;
@@ -30624,6 +30627,34 @@ var AccountPool = class {
       this.ctx.logger?.warn?.(
         `[channel-pack] \u6CA1\u6709\u53EF\u7528\u7684 ${provider} \u8D26\u53F7\uFF1A${failures.join("; ")}`
       );
+    }
+    return null;
+  }
+
+  /**
+   * 在「当前被限流」的账号里挑恢复最早的一个。
+   *
+   * 只在所有账号都被限流时作为**最后手段**调用：那个恢复时间是本地记录的
+   * 估算值（TRAE_RATE_LIMIT_FALLBACK_MS），上游并没有给出真实窗口，
+   * 真实限制往往短得多。再试一次比直接判死更接近事实。
+   *
+   * @returns {Promise<{entry: object, credential: object}|null>}
+   */
+  async getLeastRateLimitedAccount(provider, modelId, excludeAccountIds) {
+    const now = Date.now();
+    const candidates = this.readAccounts().filter((a) => a.provider === provider && a.enabled).filter((a) => excludeAccountIds === void 0 || !excludeAccountIds.has(a.id)).filter((a) => {
+      if (!a.modelRateLimits) return false;
+      const resetAt = a.modelRateLimits[modelId];
+      return typeof resetAt === "number" && resetAt > now;
+    }).sort((a, b) => a.modelRateLimits[modelId] - b.modelRateLimits[modelId]);
+    for (const entry of candidates) {
+      try {
+        const resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef));
+        if (!resolved) continue;
+        return { entry, credential: JSON.parse(resolved.value) };
+      } catch {
+        continue;
+      }
     }
     return null;
   }
@@ -35209,11 +35240,18 @@ var BuddyAdapter = class _BuddyAdapter extends LlmAdapter2 {
               parsed?.resetTimeMs ?? Date.now() + RATE_LIMIT_FALLBACK_MS
             );
           }
-          const next = await this.options.accountPool.getAvailableAccount(
+          let next = await this.options.accountPool.getAvailableAccount(
             this.product.id,
             options.model,
             tried
           );
+          if (!next || tried.has(next.entry.id)) {
+            next = await this.options.accountPool.getLeastRateLimitedAccount(
+              this.product.id,
+              options.model,
+              tried
+            );
+          }
           if (!next || tried.has(next.entry.id)) break;
           tried.add(next.entry.id);
           credential = next.credential;
@@ -39778,7 +39816,7 @@ function resolveChunkTimeoutMs5() {
   return Number.parseInt(process.env.DSH_TRAE_SSE_CHUNK_TIMEOUT_MS ?? "", 10) || 12e4;
 }
 var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
-var TRAE_MAX_ROTATE = 3;
+var TRAE_MAX_ROTATE = 32;
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
   return code === 1005 || code === 4008 || code === 4011;
@@ -40357,11 +40395,18 @@ var TraeAdapter = class extends LlmAdapter5 {
               Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
             );
           }
-          const next = await this.options.accountPool.getAvailableAccount(
+          let next = await this.options.accountPool.getAvailableAccount(
             this.product.id,
             options.model,
             triedStreamAccounts
           );
+          if (next === null || next === void 0 || triedStreamAccounts.has(next.entry.id)) {
+            next = await this.options.accountPool.getLeastRateLimitedAccount(
+              this.product.id,
+              options.model,
+              triedStreamAccounts
+            );
+          }
           if (next === null || next === void 0 || triedStreamAccounts.has(next.entry.id)) {
             throw new LlmError8(error.message, "QUOTA_EXCEEDED");
           }

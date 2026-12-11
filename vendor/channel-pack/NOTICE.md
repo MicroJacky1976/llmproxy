@@ -51,3 +51,21 @@ rm -rf vendor/channel-pack/node_modules
 本目录**不含**上游的浏览器半身（`plugin-src/client`）与其设置页——
 界面由 `dsh-our-free-model` 自己的三页界面取代，渠道操作经上游的
 `/api/channel-pack` RPC 完成（`connection.rpc.call('/api', 'channel-pack', { method, payload })`）。
+
+## 本仓库对 pack.js 的改动
+
+`pack.js` 是打包产物，原则上是**上游原样**。本仓库只做了两处必要修改，
+每处都有可重跑的脚本，不手工编辑这个 6.8 万行的文件：
+
+| 改动 | 脚本 | 原因 |
+| --- | --- | --- |
+| Gemini OAuth client 改为环境变量注入 | `scripts/strip-vendor-secrets.mjs` | GitHub push protection 拦截 `GOCSPX-…` 形态的字符串；需要时用 `LLMPROXY_GEMINI_CLIENT_ID` / `LLMPROXY_GEMINI_CLIENT_SECRET` 提供 |
+| TRAE 账号级轮换增强 | `scripts/patch-vendor-trae-accounts.mjs` | ① 单次请求最多试 3 个账号 → 32 个（受实际账号数限制）；② 全部账号被软限流时，池子返回「恢复最早」的那个兜底尝试，而不是直接抛「所有账号均不可用」 |
+
+第二个改动的背景：TRAE 的 4011 是**软限流**（请求太密），不是额度耗尽。
+上游不告诉真实重置时间，包内按 `TRAE_RATE_LIMIT_FALLBACK_MS = 1h` 估算。
+实测同一账号在 TRAE 客户端里能正常使用，说明 1 小时过于保守——所以
+「全限流时仍用最早恢复的那个再试一次」既符合直觉，也能自我纠正这个估算误差。
+
+两个脚本都是**幂等**的：已打过就跳过；锚点找不到会**报错退出**，
+避免上游更新包之后静默漏打。
