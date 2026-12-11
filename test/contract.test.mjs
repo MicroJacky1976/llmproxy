@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { normalizeSettings, SETTINGS_VERSION } from '../lib/settings.js'
+import { classifyError } from '../lib/poller.js'
 
 const APP = fs.readFileSync(path.join(process.cwd(), 'ui', 'app.js'), 'utf8')
 const ADMIN = fs.readFileSync(path.join(process.cwd(), 'lib', 'admin.js'), 'utf8')
@@ -720,4 +721,55 @@ test('Responses 的请求体只读一次：路由层读到后传给 handleRespon
   const body = SERVER.slice(start, start + 900)
   assert.match(body, /preReadBody !== undefined && preReadBody !== null/,
     'handleResponses must accept a pre-read body')
+})
+
+// ── 上下文超限：请求的问题，不是成员的问题 ──────────────────────────────────
+
+test('classifyError：prompt 过长归为 context_length', () => {
+  // 实测原话（buddy）：
+  //   内容过长，请精简或新建任务 prompt is too long: 1048843 tokens > 1048576 maximum
+  assert.equal(
+    classifyError(new Error('buddy: 内容过长，请精简或新建任务 prompt is too long: 1048843 tokens > 1048576 maximum')),
+    'context_length',
+  )
+  assert.equal(classifyError(new Error('prompt is too long: 200000 tokens > 131072 maximum')), 'context_length')
+  assert.equal(classifyError(new Error('This model\'s maximum context length is 128000 tokens')), 'context_length')
+  assert.equal(classifyError(Object.assign(new Error('x'), { code: 'CONTEXT_LENGTH' })), 'context_length')
+})
+
+test('context_length 不应被误判成别的类别', () => {
+  // 这条错误里同时含「额度」相关词也没有；但要确保不会被 quota/rate_limit 抢走
+  const kind = classifyError(new Error('prompt is too long: 1048843 tokens > 1048576 maximum'))
+  assert.notEqual(kind, 'quota')
+  assert.notEqual(kind, 'rate_limit')
+  assert.notEqual(kind, 'unknown')
+})
+
+test('context_length 不在可阻断集合里：不该把成员搁置', () => {
+  // 它不是成员的问题，阻断它会让一个好好的成员被停到明天
+  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
+  const blockLine = /const BLOCKABLE_KINDS = new Set\(\[([^\]]+)\]\)/.exec(POLLER)
+  assert.notEqual(blockLine, null)
+  assert.ok(!blockLine[1].includes('context_length'), 'context_length 不能出现在 BLOCKABLE_KINDS 里')
+})
+
+test('context_length 是致命类：不再去试其它成员', () => {
+  // 换个成员只会得到同样的拒绝，还白烧其它渠道的额度（实测打掉过 trae 一个窗口）
+  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
+  const fatal = /const FATAL_KINDS = new Set\(\[([^\]]+)\]\)/.exec(POLLER)
+  assert.notEqual(fatal, null, '必须有 FATAL_KINDS 集合')
+  assert.ok(fatal[1].includes('context_length'), 'FATAL_KINDS 必须包含 context_length')
+  assert.match(POLLER, /FATAL_KINDS\.has\(kind\)/, '轮询循环里必须检查 FATAL_KINDS')
+  assert.match(POLLER, /code: 'CONTEXT_TOO_LONG'/, '上报时必须给出可识别的 code')
+})
+
+test('HTTP 层把 CONTEXT_TOO_LONG 翻成 400 而不是 502', () => {
+  // 502 的意思是「上游坏了」，会让用户去查代理；400 才指向「你的请求太大」
+  const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
+  assert.match(SERVER, /function failureResponse\(/, '必须有统一的失败翻译函数')
+  const start = SERVER.indexOf('function failureResponse(')
+  const body = SERVER.slice(start, start + 900)
+  assert.match(body, /CONTEXT_TOO_LONG/, 'must special-case the context error')
+  assert.match(body, /status: 400/, 'must answer 400')
+  assert.match(body, /invalid_request_error/, 'and label it as a request error')
 })
