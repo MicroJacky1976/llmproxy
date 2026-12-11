@@ -836,3 +836,15 @@ test('pack 补丁脚本存在且幂等（可重跑）', () => {
   assert.match(source, /已打过，跳过/, '必须能识别「已打过」')
   assert.match(source, /找不到锚点/, '锚点缺失时必须报错，不能静默跳过')
 })
+
+test('错误信息要提到「已停用」的成员', () => {
+  // 实测踩过：buddy / loomy 明明可用，却被停用了；而「全部被挡」的错误只列出
+  // 启用的那两三个，用户完全看不出还有能用的成员被自己关掉了。
+  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
+  assert.match(POLLER, /function describeDisabled\(/, '必须有描述停用成员的函数')
+  assert.match(POLLER, /describeDisabled\(entry\)/, '两个「全部失败」分支都要带上它')
+  const hits = POLLER.match(/describeDisabled\(entry\)/g) ?? []
+  assert.ok(hits.length >= 2, `ALL_BLOCKED 与 ALL_FAILED 都要带，实际 ${hits.length} 处`)
+  assert.match(POLLER, /已停用/, '文案要明确说出「已停用」')
+  assert.match(POLLER, /在配置页启用/, '还要告诉用户怎么恢复')
+})
