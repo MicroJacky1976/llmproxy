@@ -770,7 +770,9 @@ test('runPoller: 全部被挡 → ALL_BLOCKED，并列出每个成员的恢复�
   // 报错必须说明谁被挡、什么时候恢复，否则用户只能干等
   assert.match(finish.reason.failure.message, /quota/)
   assert.match(finish.reason.failure.message, /rate_limit/)
-  assert.match(finish.reason.failure.message, /resume automatically/)
+  // 恢复时刻用本地时间，并给出「最近一个」的总结
+  assert.match(finish.reason.failure.message, /恢复 \d{2}-\d{2} \d{2}:\d{2}/)
+  assert.match(finish.reason.failure.message, /最近一个将在/)
 })
 
 test('runPoller: 阻断是按汇聚点独立的', async () => {
@@ -1257,4 +1259,67 @@ test('isValidAggregateId: 长度上限 64', () => {
 
 test('isValidAggregateId: 首尾空白会被 trim 后再判断', () => {
   assert.equal(isValidAggregateId('  fast  '), true)
+})
+
+test('ALL_FAILED 的错误信息包含每个成员的上游原文', async () => {
+  // 用户只看到「every member failed: trae/... (quota)」时无法判断该等多久。
+  // 原文（"exceeded the rate limit"）才是判断依据，必须带出来。
+  const table = stickyTable([
+    { provider: 'trae', model: 'deepseek-v4.1-flash' },
+    { provider: 'raccoon', model: 'sn-deepseek-v4-1-flash-1017' },
+  ])
+  const runtime = fakeRuntime({
+    fail: {
+      'trae/deepseek-v4.1-flash': { message: "We're sorry, your requests have exceeded the rate limit. (code=4011)" },
+      'raccoon/sn-deepseek-v4-1-flash-1017': { message: '积分余额不足，请充值后重试' },
+    },
+  })
+
+  const chunks = await collect(runPoller({
+    list: table,
+    runtime,
+    request: { model: 'fast', messages: [{ role: 'user', content: 'hi' }] },
+  }))
+
+  const finish = chunks.find(chunk => chunk.type === 'finish')
+  assert.equal(finish.reason.failure.code, 'ALL_FAILED')
+  const message = finish.reason.failure.message
+
+  // 每个成员各占一行，带类别与原文
+  assert.match(message, /every member of "fast" failed:/)
+  assert.match(message, /-\s+trae\/deepseek-v4\.1-flash \(rate_limit\)/)
+  assert.match(message, /-\s+raccoon\/sn-deepseek-v4-1-flash-1017 \(quota\)/)
+  assert.match(message, /exceeded the rate limit/)
+  assert.match(message, /积分余额不足/)
+})
+
+test('软限流（4011）按 rate_limit 处理，不按天数阻断', async () => {
+  // 实测：trae 的 4011 是「软限流」，渠道包自己按 1 小时记录；
+  // 若被当成 quota 会阻断到次日零点，账号看起来像废了一整天。
+  const table = stickyTable([{ provider: 'trae', model: 'deepseek-v4.1-flash' }])
+  const runtime = fakeRuntime({
+    fail: {
+      'trae/deepseek-v4.1-flash': { message: "We're sorry, your requests have exceeded the rate limit. (code=4011)" },
+    },
+  })
+
+  await collect(runPoller({
+    list: table,
+    runtime,
+    request: { model: 'fast', messages: [{ role: 'user', content: 'hi' }] },
+  }))
+
+  const row = table.healthOf('fast').find(item => item.provider === 'trae')
+  assert.notEqual(row, undefined)
+  assert.equal(row.blocked, true, '应被阻断')
+  assert.equal(row.blockedKind, 'rate_limit', '必须记成 rate_limit，而不是 quota')
+  const hours = (row.blockedUntil - Date.now()) / 3_600_000
+  assert.ok(hours <= 1.1, `限流应在约 1 小时内恢复，实际 ${hours.toFixed(1)} 小时`)
+})
+
+test('QUOTA 类 code 配上限流原文时，以原文为准', () => {
+  // 实测：trae 的 4011 可能被包装成 QUOTA 类 code，但原文明确说 rate limit。
+  // 按 code 判会把「限流一小时」误当成「额度用尽到明天」。
+  const error = Object.assign(new Error('exceeded the rate limit (code=4011)'), { code: 'QUOTA_EXCEEDED' })
+  assert.equal(classifyError(error), 'rate_limit')
 })
