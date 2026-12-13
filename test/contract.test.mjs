@@ -833,84 +833,37 @@ test('classifyError：quota 与 context_length 不会互相抢占', () => {
   assert.equal(classifyError(new Error('余额不足')), 'quota')
 })
 
-// ── 渠道包补丁：TRAE 账号级轮换 ──────────────────────────────────────────────
+// ── vendor 渠道包必须是 OFM 原版 ─────────────────────────────────────────────
 
-test('pack 补丁：TRAE 换号次数上限已提高', () => {
-  // 上游默认 3，5 个账号时后两个永远没机会。配合 tried 集合，实际次数受账号数限制。
+test('pack.js 与 OFM 原版一致（只允许有 Gemini 去密钥的差异）', () => {
+  // 曾经在这份 pack.js 上加过一串 TRAE 补丁（提高换号上限、递增窗口、
+  // 兜底账号、error.code 兼容、reader 释放……），结果反而坏了：
+  // OFM 用**原版**跑同一批账号能成功，我们加补丁的版本不能。
+  //
+  // 教训：这个文件是打包产物，改它的成本远高于收益。要改就在我们自己的
+  // lib/ 里改（那部分有测试覆盖），不要动 vendor。
   const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  const match = /var TRAE_MAX_ROTATE = (\d+);/.exec(PACK)
-  assert.notEqual(match, null, 'TRAE_MAX_ROTATE 必须存在')
-  assert.ok(Number(match[1]) >= 16, `实际上限 ${match[1]}，应 ≥16 才够遍历账号池`)
+
+  // 我的所有 TRAE 补丁都不应再出现
+  const mine = [
+    ['noteTraeRateLimit', /noteTraeRateLimit/],
+    ['getLeastRateLimitedAccount', /getLeastRateLimitedAccount/],
+    ['softHits 上限', /softHits/],
+    ['lockedRetries 兜底', /lockedRetries/],
+    ['trae-diag 诊断', /\[trae-diag\]/],
+  ]
+  for (const [label, pattern] of mine) {
+    assert.doesNotMatch(PACK, pattern, `不应再有 ${label}（应保持上游原版）`)
+  }
+
+  // 原版的关键值
+  assert.match(PACK, /var TRAE_MAX_ROTATE = 3;/, 'TRAE_MAX_ROTATE 应保持原版的 3')
+  assert.match(PACK, /var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;/, '限流窗口应保持原版的 1 小时常量')
 })
 
-test('pack 补丁：账号池在全部限流时给出兜底账号', () => {
-  // 上游行为：全被限流 → return null → 适配器抛「所有账号均不可用」。
-  // 补丁后：返回「恢复最早」的那个再试一次，因为 1 小时窗口只是本地估算。
+test('pack.js 不含 Gemini OAuth 密钥（GitHub push protection 会拦截）', () => {
   const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  assert.match(PACK, /getLeastRateLimitedAccount\(provider, modelId, excludeAccountIds\)/,
-    '必须注入兜底方法')
-  assert.match(PACK, /if \(candidates\.length === 0\) return this\.getLeastRateLimitedAccount/,
-    '账号池的「无可用账号」分支必须走兜底')
-})
-
-test('pack 补丁：两处换号点也回退', () => {
-  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  const calls = PACK.match(/this\.options\.accountPool\.getLeastRateLimitedAccount\(/g) ?? []
-  assert.ok(calls.length >= 2, `换号点回退应有 2 处，实际 ${calls.length}`)
-})
-
-test('pack 补丁脚本存在且幂等（可重跑）', () => {
-  const file = path.join(process.cwd(), 'scripts', 'patch-vendor-trae-accounts.mjs')
-  assert.ok(fs.existsSync(file), '补丁脚本必须入库')
-  const source = fs.readFileSync(file, 'utf8')
-  assert.match(source, /已打过，跳过/, '必须能识别「已打过」')
-  assert.match(source, /找不到锚点/, '锚点缺失时必须报错，不能静默跳过')
-})
-
-test('错误信息要提到「已停用」的成员', () => {
-  // 实测踩过：buddy / loomy 明明可用，却被停用了；而「全部被挡」的错误只列出
-  // 启用的那两三个，用户完全看不出还有能用的成员被自己关掉了。
-  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
-  assert.match(POLLER, /function describeDisabled\(/, '必须有描述停用成员的函数')
-  assert.match(POLLER, /describeDisabled\(entry\)/, '两个「全部失败」分支都要带上它')
-  const hits = POLLER.match(/describeDisabled\(entry\)/g) ?? []
-  assert.ok(hits.length >= 2, `ALL_BLOCKED 与 ALL_FAILED 都要带，实际 ${hits.length} 处`)
-  assert.match(POLLER, /已停用/, '文案要明确说出「已停用」')
-  assert.match(POLLER, /在配置页启用/, '还要告诉用户怎么恢复')
-})
-
-test('pack 补丁：限流窗口递增而不是固定 1 小时', () => {
-  // 每次撞 4011 都把窗口设成「现在 + 1 小时」，Agent 重试一次就往后退一次。
-  // 现在按连续命中次数递增：60s → 5min → 15min → 1h。
-  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  assert.match(PACK, /var TRAE_RATE_LIMIT_STEPS_MS = \[6e4, 3e5, 9e5, 36e5\];/, '必须有递增档位')
-  assert.match(PACK, /async noteTraeRateLimit\(accountId, modelId, kind\)/, '必须有递增窗口方法')
-  const calls = PACK.match(/noteTraeRateLimit\(/g) ?? []
-  assert.ok(calls.length >= 3, `应有 1 定义 + 2 调用，实际 ${calls.length}`)
-  // 两处换号点都不该再直接写死 1 小时
-  const fixed = PACK.match(/Date\.now\(\) \+ TRAE_RATE_LIMIT_FALLBACK_MS/g) ?? []
-  assert.equal(fixed.length, 0, '换号点不应再写死 "现在 + 1 小时"')
-})
-
-test('限流窗口在成员级也会递增（我们自己的 poller）', () => {
-  // 账号级窗口决定「包内还试不试」；界面上的「恢复时刻」来自成员级阻断，
-  // 两处都要递增，否则用户看到的仍是「等一小时」。
-  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
-  assert.match(POLLER, /const RATE_LIMIT_STEPS_MS = \[60_000, 5 \* 60_000, 15 \* 60_000, 60 \* 60_000\]/)
-  assert.match(POLLER, /rateLimitWindowMs\(memberKey\)/, '必须有递增计算')
-  assert.match(POLLER, /this\.rateLimitStrikes\?\.delete\(key\)/, '成功交付后要清零计数')
-})
-
-test('pack 补丁：软限流不设账号数上限', () => {
-  // 曾经加过「软限流最多试 2 个账号」的上限，理由是「限流可能账号级共享」。
-  // 实测证明假设是错的：5 个 TRAE 账号里同一时刻只有 1 个被限流，另外 4 个空闲。
-  // 那个上限的直接后果是「明明有可用账号却报全部失败」。
-  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  assert.doesNotMatch(PACK, /softHits/, '不应再有 softHits 计数')
-  assert.doesNotMatch(PACK, /softRotateHits/, '不应再有 softRotateHits 计数')
-  assert.doesNotMatch(PACK, /if \(softHits >= 2\) break/, '不应再有「试 2 个就停」的逻辑')
-  assert.doesNotMatch(PACK, /if \(softRotateHits >= 2\)/, '流式也不应再有该上限')
-
-  // 但「全部被挡时用恢复最早的那个再试一次」要保留
-  assert.match(PACK, /getLeastRateLimitedAccount/, '仍应保留兜底')
+  assert.doesNotMatch(PACK, /GOCSPX-/, 'Gemini client secret 必须移除')
+  assert.doesNotMatch(PACK, /apps\.googleusercontent\.com/, 'Gemini client id 必须移除')
+  assert.match(PACK, /LLMPROXY_GEMINI_CLIENT_ID/, '应改为从环境变量读取')
 })
