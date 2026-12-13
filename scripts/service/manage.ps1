@@ -88,6 +88,33 @@ function Test-Alive([int]$processId) {
   return ($null -ne (Get-Process -Id $processId -ErrorAction SilentlyContinue))
 }
 
+# 端口上的服务是否真的在响应 HTTP。
+#
+# 为什么不只靠 `Get-Process`：受限环境下（沙箱、另一个用户的进程）
+# `Get-Process -Id` 会因权限返回空，于是「进程还在」被误判成「僵尸监听」，
+# 结果是 restart 报告 stale、不杀进程，随后新实例抢不到端口而启动失败。
+# 实测踩过：18900 明明返回 200，manage.ps1 却报 stale listener。
+#
+# 为什么用 WebClient 而不用 HttpClient：Windows PowerShell 5.1 需要先
+# `Add-Type -AssemblyName System.Net.Http` 才能解析 HttpClient 类型，
+# 而本脚本没有加载它——实测报「Unable to find type [System.Net.Http.HttpClient]」，
+# 于是这个函数永远返回 false，判活完全失效。WebClient 是 5.1 自带的，无需加载。
+function Test-HttpAlive([int]$port, [int]$timeoutMs = 2000) {
+  try {
+    $client = New-Object System.Net.WebClient
+    try {
+      $client.Headers.Add('User-Agent', 'llmproxy-manage')
+      # 阻塞读取一个字节，确认服务真的在应答而不是只占着端口
+      $bytes = $client.DownloadData("http://127.0.0.1:$port/healthz")
+      return ($null -ne $bytes -and $bytes.Length -gt 0)
+    } finally {
+      $client.Dispose()
+    }
+  } catch {
+    return $false
+  }
+}
+
 # 代理是否真的在跑（有监听且进程还活着）。
 function Test-ServiceUp([int]$port) {
   $processId = Get-ListenerPid $port
@@ -189,24 +216,53 @@ function Stop-ServiceNow {
   $processId = Get-ListenerPid $Port
   if ($null -eq $processId) { Write-Note "nothing is listening on $Port"; return $true }
 
-  if (-not (Test-Alive $processId)) {
-    Write-Note "stale listener on $Port (pid $processId is gone)"
+  # 判活优先用 HTTP：它不受「能不能读进程信息」的权限影响。
+  $httpAlive = Test-HttpAlive $Port
+  if (-not (Test-Alive $processId) -and -not $httpAlive) {
+    Write-Note "stale listener on $Port (pid $processId is gone, no HTTP response)"
     return $true
   }
 
   Write-Step "stopping pid $processId ..."
+  $failure = $null
   try {
     Stop-Process -Id $processId -Force -ErrorAction Stop
   } catch {
-    Write-Bad "cannot stop pid $processId : $($_.Exception.Message)"
+    $failure = $_.Exception.Message
+  }
+
+  if ($failure -ne $null) {
+    Write-Bad "cannot stop pid $processId : $failure"
+    Write-Host ''
+
+    # 权限不足是最常见的原因，而且最容易被误读成「服务坏了」——给出具体操作。
+    # `Stop-Process` 在无权访问时会报「Cannot find a process with that id」，
+    # 措辞像「进程不存在」，其实是权限不足——所以两种都要提示。
+    if ($failure -match 'denied|拒绝访问|Access is denied|Cannot find a process') {
+      Write-Note "this shell cannot stop pid $processId (permission denied, or the"
+      Write-Note "process belongs to another user / runs elevated)."
+      Write-Host ''
+      Write-Step "do one of these:"
+      Write-Step "  1. right-click the tray icon and choose 退出托盘 (it owns the process)"
+      Write-Step "  2. run in an elevated terminal:  taskkill /PID $processId /T /F"
+      Write-Step "  3. in Task Manager: find Node.js (PID $processId) and end the task"
+      Write-Host ''
+      Write-Note "the running instance is OLD code until it is actually stopped."
+    } elseif ($httpAlive) {
+      Write-Note "the service on $Port is still answering on HTTP."
+    }
     return $false
   }
 
   $deadline = (Get-Date).AddSeconds(10)
   while ((Get-Date) -lt $deadline -and (Test-ServiceUp $Port)) { Start-Sleep -Milliseconds 300 }
 
-  if (Test-ServiceUp $Port) { Write-Note "port $Port still busy (may release shortly)" }
-  else { Write-Ok "stopped" }
+  if (Test-ServiceUp $Port) {
+    # 进程没了但端口还没释放：Windows 上端口回收可能滞后几秒，不算失败。
+    Write-Note "pid $processId is stopped; port $Port is still closing (may take a few seconds)"
+  } else {
+    Write-Ok "stopped"
+  }
   return $true
 }
 
@@ -353,7 +409,13 @@ switch ($Action) {
   'start' { exit $(if (Start-TrayNow) { 0 } else { 1 }) }
   'stop' { exit $(if (Stop-ServiceNow) { 0 } else { 1 }) }
   'restart' {
-    [void](Stop-ServiceNow)
+    # 停不掉就别往下走：旧实例还占着端口，接着启动只会立刻失败，
+    # 而输出「not listening」会让人误以为是新实例起不来。
+    if (-not (Stop-ServiceNow)) {
+      Write-Host ''
+      Write-Bad "restart aborted: the old instance is still running, and it is OLD code."
+      exit 1
+    }
     Start-Sleep -Milliseconds 800
     exit $(if (Start-TrayNow) { 0 } else { 1 })
   }

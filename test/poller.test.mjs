@@ -1336,3 +1336,48 @@ test('QUOTA 类 code 配上限流原文时，以原文为准', () => {
   const error = Object.assign(new Error('exceeded the rate limit (code=4011)'), { code: 'QUOTA_EXCEEDED' })
   assert.equal(classifyError(error), 'rate_limit')
 })
+
+test('transferState: 已有阻断不因配置变更而升级', () => {
+  // 实测 bug：保存配置会调 transferState，而它曾对 policy 阻断调 restoreUntil()
+  // 重算；rateLimitWindowMs 每调一次就把失败计数 +1，于是「重算」变成「升级」。
+  // 实测删 8 个汇聚点产生 8 次 model list changed，把 60 秒限流升成了 1 小时。
+  const table = stickyTable([{ provider: 'p1', model: 'a' }])
+  const member = { provider: 'p1', model: 'a' }
+  const before = table.block('fast', member, 'rate_limit', 'too many requests')
+  const window1 = before.until - Date.now()
+
+  // 第一次转移：时间必须原样
+  const table2 = stickyTable([{ provider: 'p1', model: 'a' }])
+  table.transferState(table2)
+  const after1 = table2.blocked.get('fast/p1/a')
+  assert.ok(after1 !== undefined, '阻断应被搬过去')
+  assert.equal(after1.until, before.until, '恢复时刻必须原样保留，不能重算')
+
+  // 再转移 5 次，仍然不变（模拟多次保存配置）
+  let current = table2
+  for (let i = 0; i < 5; i += 1) {
+    const next = stickyTable([{ provider: 'p1', model: 'a' }])
+    current.transferState(next)
+    current = next
+  }
+  const after6 = current.blocked.get('fast/p1/a')
+  assert.equal(after6.until, before.until, '反复转移也不该延长窗口')
+
+  // 且窗口没有被升级成 1 小时
+  assert.ok(window1 < 10 * 60_000, `首个窗口应是 60 秒级，实际 ${Math.round(window1 / 1000)} 秒`)
+})
+
+test('transferState: 保留连续命中计数，不重置为第一次', () => {
+  // 计数若不搬过去，下次真被限流会从 60 秒重新算，丢掉「已连续被限几次」
+  const table = stickyTable([{ provider: 'p1', model: 'a' }])
+  const member = { provider: 'p1', model: 'a' }
+  table.block('fast', member, 'rate_limit', 'burst')   // 第 1 次 → 60s
+  // 立即再限一次会升级到 5 分钟
+  const second = table.block('fast', member, 'rate_limit', 'burst')
+  const window2 = second.until - Date.now()
+  assert.ok(window2 > 60_000, `第二次应已升级，实际 ${Math.round(window2 / 1000)} 秒`)
+
+  const table2 = stickyTable([{ provider: 'p1', model: 'a' }])
+  table.transferState(table2)
+  assert.equal(table2.blocked.get('fast/p1/a').until, second.until, '升级后的时刻要保留')
+})

@@ -767,11 +767,41 @@ test('HTTP 层把 CONTEXT_TOO_LONG 翻成 400 而不是 502', () => {
   // 502 的意思是「上游坏了」，会让用户去查代理；400 才指向「你的请求太大」
   const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
   assert.match(SERVER, /function failureResponse\(/, '必须有统一的失败翻译函数')
+
+  // 整个函数体（到下一个顶层 function 之前），别用固定长度切片——
+  // 之前用 900 字符，加了 ALL_BLOCKED 分支后就把这段挤出窗口了。
   const start = SERVER.indexOf('function failureResponse(')
-  const body = SERVER.slice(start, start + 900)
+  const rest = SERVER.slice(start)
+  const end = rest.indexOf('\nfunction ', 1)
+  const body = end > 0 ? rest.slice(0, end) : rest
+
   assert.match(body, /CONTEXT_TOO_LONG/, 'must special-case the context error')
   assert.match(body, /status: 400/, 'must answer 400')
   assert.match(body, /invalid_request_error/, 'and label it as a request error')
+})
+
+test('HTTP 层把 ALL_BLOCKED 翻成 429 + Retry-After', () => {
+  // 502 会让 Agent 觉得这个模型废了；429 + Retry-After 是标准做法，
+  // Agent 会读它自己安排重试，而不是由代理占着连接干等。
+  const SERVER = fs.readFileSync(path.join(process.cwd(), 'lib', 'server.js'), 'utf8')
+  const start = SERVER.indexOf('function failureResponse(')
+  const rest = SERVER.slice(start)
+  const end = rest.indexOf('\nfunction ', 1)
+  const body = end > 0 ? rest.slice(0, end) : rest
+
+  assert.match(body, /code === 'ALL_BLOCKED'/, '必须单独处理 ALL_BLOCKED')
+  assert.match(body, /status: 429/, '必须回 429')
+  assert.match(body, /retry-after/, '必须给 Retry-After 响应头')
+  assert.match(body, /retry_after_ms/, '错误体里也带上毫秒数，便于程序读取')
+  assert.match(body, /rate_limit_error/, 'type 用 rate_limit_error')
+})
+
+test('ALL_BLOCKED 带上最近的恢复时刻，供 Retry-After 使用', () => {
+  const POLLER = fs.readFileSync(path.join(process.cwd(), 'lib', 'poller.js'), 'utf8')
+  assert.match(POLLER, /retryAfterMs = Math\.max\(0, soonestMs - Date\.now\(\)\)/,
+    '必须从最近的恢复时刻算出等待毫秒数')
+  assert.match(POLLER, /\.\.\.retryAfterMs === undefined \? \{\} : \{ retryAfterMs \}/,
+    '并把它挂到 failure 上交给上层的 HTTP 层')
 })
 
 test('classifyError：中文的「余额不足 / 充值」也归为 quota', () => {
@@ -849,15 +879,6 @@ test('错误信息要提到「已停用」的成员', () => {
   assert.match(POLLER, /在配置页启用/, '还要告诉用户怎么恢复')
 })
 
-test('pack 补丁：软限流最多试 2 个账号', () => {
-  // 撞第 3~5 个账号不会成功——限流是账号级的——只会延长它们的窗口。
-  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-  assert.match(PACK, /let softHits = lastKind === "soft-rate" \? 1 : 0;/, '非流式要有软限流计数')
-  assert.match(PACK, /if \(softHits >= 2\) break;/, '非流式撞够 2 个就停')
-  assert.match(PACK, /let softRotateHits = 0;/, '流式要有软限流计数')
-  assert.match(PACK, /if \(softRotateHits >= 2\) throw new LlmError8/, '流式撞够 2 个就停')
-})
-
 test('pack 补丁：限流窗口递增而不是固定 1 小时', () => {
   // 每次撞 4011 都把窗口设成「现在 + 1 小时」，Agent 重试一次就往后退一次。
   // 现在按连续命中次数递增：60s → 5min → 15min → 1h。
@@ -878,4 +899,18 @@ test('限流窗口在成员级也会递增（我们自己的 poller）', () => {
   assert.match(POLLER, /const RATE_LIMIT_STEPS_MS = \[60_000, 5 \* 60_000, 15 \* 60_000, 60 \* 60_000\]/)
   assert.match(POLLER, /rateLimitWindowMs\(memberKey\)/, '必须有递增计算')
   assert.match(POLLER, /this\.rateLimitStrikes\?\.delete\(key\)/, '成功交付后要清零计数')
+})
+
+test('pack 补丁：软限流不设账号数上限', () => {
+  // 曾经加过「软限流最多试 2 个账号」的上限，理由是「限流可能账号级共享」。
+  // 实测证明假设是错的：5 个 TRAE 账号里同一时刻只有 1 个被限流，另外 4 个空闲。
+  // 那个上限的直接后果是「明明有可用账号却报全部失败」。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+  assert.doesNotMatch(PACK, /softHits/, '不应再有 softHits 计数')
+  assert.doesNotMatch(PACK, /softRotateHits/, '不应再有 softRotateHits 计数')
+  assert.doesNotMatch(PACK, /if \(softHits >= 2\) break/, '不应再有「试 2 个就停」的逻辑')
+  assert.doesNotMatch(PACK, /if \(softRotateHits >= 2\)/, '流式也不应再有该上限')
+
+  // 但「全部被挡时用恢复最早的那个再试一次」要保留
+  assert.match(PACK, /getLeastRateLimitedAccount/, '仍应保留兜底')
 })

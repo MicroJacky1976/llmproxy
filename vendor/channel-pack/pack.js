@@ -40364,8 +40364,6 @@ var TraeAdapter = class extends LlmAdapter5 {
         const tried = /* @__PURE__ */ new Set();
         if (currentAccountId) tried.add(currentAccountId);
         const maxRotate = TRAE_MAX_ROTATE - 1;
-        // 软限流是账号级的：撞第 3~5 个不会成功，只会延长它们的窗口
-        let softHits = lastKind === "soft-rate" ? 1 : 0;
         for (let round = 0; round < maxRotate; round++) {
           if (currentAccountId && recordsTraeRateLimit(lastKind)) {
             await this.options.accountPool.noteTraeRateLimit(
@@ -40391,10 +40389,7 @@ var TraeAdapter = class extends LlmAdapter5 {
           errorText = await response.text().catch(() => "");
           lastStatus = response.status;
           lastKind = classifyTraeError(response.status, errorText);
-          if (lastKind === "soft-rate") {
-            softHits += 1;
-            if (softHits >= 2) break;
-          }
+          // 软限流不设上限：每个账号是独立的限流桶，换到没被限流的就能成功
           if (!shouldRotateTraeAccount(lastKind)) break;
         }
         throw new LlmError8(
@@ -40411,8 +40406,6 @@ var TraeAdapter = class extends LlmAdapter5 {
     const triedStreamAccounts = /* @__PURE__ */ new Set();
     if (currentAccountId.length > 0) triedStreamAccounts.add(currentAccountId);
     let rotateBudget = TRAE_MAX_ROTATE - 1;
-    // 软限流最多试 2 个账号（见 noteTraeRateLimit 的注释）
-    let softRotateHits = 0;
     for (let attempt = 0; ; attempt++) {
       try {
         yield* this.consumeSse(response, options);
@@ -40423,10 +40416,8 @@ var TraeAdapter = class extends LlmAdapter5 {
             throw new LlmError8(error.message, "QUOTA_EXCEEDED");
           }
           if (options.signal?.aborted) throw error;
-          if (/4011/.test(String(error.message))) {
-            softRotateHits += 1;
-            if (softRotateHits >= 2) throw new LlmError8(error.message, "QUOTA_EXCEEDED");
-          }
+          // 软限流也继续换号：每个账号是独立的限流桶（实测 5 个账号里
+          // 常常只有 1 个被限），换到空闲的那个就能成功。
           rotateBudget -= 1;
           if (currentAccountId.length > 0) {
             await this.options.accountPool.noteTraeRateLimit(
