@@ -54,7 +54,13 @@ rm -rf vendor/channel-pack/node_modules
 
 ## 本仓库对 pack.js 的改动
 
-`pack.js` 是打包产物，**原则上一律保持上游原样**。本仓库只有一处改动：
+`pack.js` 是打包产物，**一律保持上游原样**。
+
+**基线版本**：本仓库初始提交（`0b24eba`）里的完整上游构建。
+它含全部 13 个渠道适配器。不要拿 DSH / OFM 插件目录里的 `pack.js` 替换它——
+那份是**裁剪版**（见下方「为什么不能用 OFM 的 pack.js」）。
+
+唯一一处改动，有可重跑的脚本：
 
 | 改动 | 脚本 | 原因 |
 | --- | --- | --- |
@@ -74,8 +80,7 @@ TRAE 的 4011（`We're sorry, your requests have exceeded the rate limit`）
 字符串兼容、`message` 多字段名、`reader.releaseLock`、`ReadableStream is
 locked` 重发。
 
-结果**整个 TRAE 渠道反而不能用了**，而 OFM 用**同一份上游原版**跑同一批
-账号一切正常。最后把 pack.js 换回原版、撤回所有补丁，问题消失。
+结果**整个 TRAE 渠道反而不能用了**。撤回全部补丁、回到上游原版之后恢复。
 
 **根因**
 
@@ -114,11 +119,32 @@ if (streamLocked && attempt < 1 && ...) {
 **如果确实必须改**
 
 先存一份上游原版，并写一个**对比测试**锁住「除某处之外逐字节一致」，
-就像现在 `test/contract.test.mjs` 里的这两项：
+就像现在 `test/contract.test.mjs` 里的这几项：
 
 ```js
-test('pack.js 与 OFM 原版一致（只允许有 Gemini 去密钥的差异）')
+test('pack.js 含全部 13 个渠道适配器')
+test('pack.js 未加 TRAE 补丁（保持上游原样）')
 test('pack.js 不含 Gemini OAuth 密钥（GitHub push protection 会拦截）')
 ```
 
 这样至少下次有人想加补丁时，测试会当场失败并把这段说明指出来。
+
+### ⚠ 不要用 DSH / OFM 插件里的 pack.js
+
+排 TRAE 问题时曾经把 OFM 插件目录下的 `pack.js`
+（`~/.dsh/profiles/<profile>/node_modules/@ebony-vinyl/dsh-our-free-model/vendor/channel-pack/pack.js`）
+拷过来当基线，结果**四个渠道凭空消失**：
+
+| provider | 本仓库完整版 | OFM 的 pack.js |
+| --- | --- | --- |
+| `workbuddy` | 94 处 | **0** |
+| `buddy`（CodeBuddy） | 329 处 | **0** |
+| `codearts` | 211 处 | **0** |
+| `codebuddy` | 55 处 | **0** |
+
+OFM 的构建按它自己的产品定位做了裁剪（见本文件「OFM 本地适配」一节），
+不含这几个渠道适配器。配置页里它们会直接不出现，而 `state.json` 里的账号
+数据仍在——看起来像「账号丢了」，实际是适配器没注册。
+
+**所以本仓库必须在自己的完整版上工作**，即使它跟插件里那份不是同一份文件。
+两份大小差异（2814 KB vs 2844 KB）不代表谁新谁旧，是构建目标不同。

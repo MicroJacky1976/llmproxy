@@ -833,18 +833,34 @@ test('classifyError：quota 与 context_length 不会互相抢占', () => {
   assert.equal(classifyError(new Error('余额不足')), 'quota')
 })
 
-// ── vendor 渠道包必须是 OFM 原版 ─────────────────────────────────────────────
+// ── vendor 渠道包：全渠道 + 保持上游原样 ─────────────────────────────────────
 
-test('pack.js 与 OFM 原版一致（只允许有 Gemini 去密钥的差异）', () => {
-  // 曾经在这份 pack.js 上加过一串 TRAE 补丁（提高换号上限、递增窗口、
-  // 兜底账号、error.code 兼容、reader 释放……），结果反而坏了：
-  // OFM 用**原版**跑同一批账号能成功，我们加补丁的版本不能。
+test('pack.js 含全部 13 个渠道适配器', () => {
+  // 踩过两次坑：
+  //   ① 往 pack.js 加 TRAE 补丁 → 传透了渠道自身的逻辑，TRAE 反而不可用；
+  //   ② 换成 OFM 插件自带的 pack.js → 那是**裁剪版**，缺 workbuddy /
+  //      buddy(CodeBuddy) / codearts 三个渠道，配置页里它们凭空消失。
+  //
+  // 所以基线是：本仓库初始提交里的完整上游构建。要换版本前先确认它没裁剪。
+  const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
+
+  const PROVIDERS = [
+    'workbuddy', 'buddy', 'codearts', 'lobsterai', 'loomy', 'minimax',
+    'qoder', 'qodercn', 'raccoon', 'trae', 'zcode', 'cline', 'gemini',
+  ]
+  const missing = PROVIDERS.filter(p => !new RegExp(p, 'i').test(PACK))
+  assert.deepEqual(missing, [], `缺少渠道适配器: ${missing.join(', ')}`)
+})
+
+test('pack.js 未加 TRAE 补丁（保持上游原样）', () => {
+  // 曾经加过一串 TRAE 补丁（提高换号上限、递增窗口、兜底账号、error.code
+  // 兼容、reader 释放……），结果整个 TRAE 渠道反而不能用：上游原版跑同一批
+  // 账号一切正常，加了补丁的版本不能。
   //
   // 教训：这个文件是打包产物，改它的成本远高于收益。要改就在我们自己的
   // lib/ 里改（那部分有测试覆盖），不要动 vendor。
   const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
 
-  // 我的所有 TRAE 补丁都不应再出现
   const mine = [
     ['noteTraeRateLimit', /noteTraeRateLimit/],
     ['getLeastRateLimitedAccount', /getLeastRateLimitedAccount/],
