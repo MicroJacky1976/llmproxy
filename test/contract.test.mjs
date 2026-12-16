@@ -886,6 +886,15 @@ test('pack.js 只有一处有据可查的 vendor 改动：TRAE soft-rate 60s bac
     '非流式换号时 soft-rate 要走 60 秒')
   assert.match(PACK, /\/4011\/\.test\(String\(error\.message\)\) \? TRAE_SOFT_RATE_FALLBACK_MS : TRAE_RATE_LIMIT_FALLBACK_MS/,
     '流式换号时 4011 要走 60 秒')
+
+  // 第二处 backport：X-Device-Id / X-Machine-Id 派生（issue #239）
+  // 旧版直接发 credential.device_id（32 位 hex），TRAE 按 15 位数字校验 → 4011。
+  assert.match(PACK, /function traeChatDeviceId\(credential\)/, '必须有 X-Device-Id 派生')
+  assert.match(PACK, /var TRAE_CHAT_DEVICE_ID_PATTERN = \/\^\\d\{15\}\$\//, '设备号必须是 15 位数字')
+  assert.match(PACK, /headers\["X-Device-Id"\] = traeChatDeviceId\(credential\)/, '请求头必须用派生后的设备号')
+  assert.match(PACK, /headers\["X-Machine-Id"\] = deriveRotatingMachineId\(traeChatMachineId\(credential\)/,
+    '机器号也必须走派生')
+  assert.doesNotMatch(PACK, /headers\["X-Device-Id"\] = credential\.device_id/, '不能再直接发原始 device_id')
 })
 
 test('pack.js 不含 Gemini OAuth 密钥（GitHub push protection 会拦截）', () => {

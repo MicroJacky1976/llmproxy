@@ -60,11 +60,15 @@ rm -rf vendor/channel-pack/node_modules
 它含全部 13 个渠道适配器。不要拿 DSH / OFM 插件目录里的 `pack.js` 替换它——
 那份是**裁剪版**（见下方「为什么不能用 OFM 的 pack.js」）。
 
-唯一一处功能性改动，是对上游 `32681a8`（trae-cooldown-table）的**最小 backport**：
+两处功能性改动，都是对上游较新提交的**最小 backport**：
 
 | 改动 | 原因 | 测试 |
 | --- | --- | --- |
-| TRAE soft-rate（4011）冷却从 1 小时改为 60 秒 | 13 渠道完整版早于 `32681a8`：4011 走 `TRAE_RATE_LIMIT_FALLBACK_MS = 1h`，5 个账号连续被限后整个渠道锁死 1 小时；上游新文案是 soft-rate 60s | `test/contract.test.mjs` 断言常量与两处三元表达式 |
+| TRAE soft-rate（4011）冷却从 1 小时改为 60 秒 | 13 渠道完整版早于 `32681a8`（trae-cooldown-table）：4011 走 `TRAE_RATE_LIMIT_FALLBACK_MS = 1h`，5 个账号连续被限后整个渠道锁死 1 小时 | `test/contract.test.mjs` 断言常量与两处三元表达式 |
+| TRAE `X-Device-Id` / `X-Machine-Id` 走派生 | 旧版直接发 `credential.device_id`（32 位 hex）；TRAE 按 **15 位数字**校验，不符即返回 4011（上游 issue #239，修复见 `e7621e3`）。我们从 uid 派生 15 位数字（`traeChatDeviceId`），机器号同理（`traeChatMachineId`） | 断言派生函数存在、两处请求头使用派生值、不再直接发原始 device_id |
+
+> 两处都是「把上游较新的修复搬到 13 渠道完整版」——完整版基线（`0b24eba`）早于这些修复。
+> 只搬必需的最小代码，不引入额外渠道、不改其它逻辑。
 
 以及一处安全改动，有可重跑的脚本：
 
