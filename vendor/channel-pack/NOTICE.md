@@ -60,7 +60,13 @@ rm -rf vendor/channel-pack/node_modules
 它含全部 13 个渠道适配器。不要拿 DSH / OFM 插件目录里的 `pack.js` 替换它——
 那份是**裁剪版**（见下方「为什么不能用 OFM 的 pack.js」）。
 
-唯一一处改动，有可重跑的脚本：
+唯一一处功能性改动，是对上游 `32681a8`（trae-cooldown-table）的**最小 backport**：
+
+| 改动 | 原因 | 测试 |
+| --- | --- | --- |
+| TRAE soft-rate（4011）冷却从 1 小时改为 60 秒 | 13 渠道完整版早于 `32681a8`：4011 走 `TRAE_RATE_LIMIT_FALLBACK_MS = 1h`，5 个账号连续被限后整个渠道锁死 1 小时；上游新文案是 soft-rate 60s | `test/contract.test.mjs` 断言常量与两处三元表达式 |
+
+以及一处安全改动，有可重跑的脚本：
 
 | 改动 | 脚本 | 原因 |
 | --- | --- | --- |

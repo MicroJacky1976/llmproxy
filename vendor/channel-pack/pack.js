@@ -39778,6 +39778,7 @@ function resolveChunkTimeoutMs5() {
   return Number.parseInt(process.env.DSH_TRAE_SSE_CHUNK_TIMEOUT_MS ?? "", 10) || 12e4;
 }
 var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
+var TRAE_SOFT_RATE_FALLBACK_MS = 6e4;
 var TRAE_MAX_ROTATE = 3;
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
@@ -40303,7 +40304,7 @@ var TraeAdapter = class extends LlmAdapter5 {
             await this.options.accountPool.updateModelRateLimit(
               currentAccountId,
               options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
+              Date.now() + (lastKind === "soft-rate" ? TRAE_SOFT_RATE_FALLBACK_MS : TRAE_RATE_LIMIT_FALLBACK_MS)
             );
           }
           const next = await this.options.accountPool.getAvailableAccount(
@@ -40354,7 +40355,7 @@ var TraeAdapter = class extends LlmAdapter5 {
             await this.options.accountPool.updateModelRateLimit(
               currentAccountId,
               options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
+              Date.now() + (/4011/.test(String(error.message)) ? TRAE_SOFT_RATE_FALLBACK_MS : TRAE_RATE_LIMIT_FALLBACK_MS)
             );
           }
           const next = await this.options.accountPool.getAvailableAccount(

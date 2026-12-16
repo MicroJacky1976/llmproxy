@@ -852,13 +852,17 @@ test('pack.js 含全部 13 个渠道适配器', () => {
   assert.deepEqual(missing, [], `缺少渠道适配器: ${missing.join(', ')}`)
 })
 
-test('pack.js 未加 TRAE 补丁（保持上游原样）', () => {
+test('pack.js 只有一处有据可查的 vendor 改动：TRAE soft-rate 60s backport', () => {
   // 曾经加过一串 TRAE 补丁（提高换号上限、递增窗口、兜底账号、error.code
   // 兼容、reader 释放……），结果整个 TRAE 渠道反而不能用：上游原版跑同一批
   // 账号一切正常，加了补丁的版本不能。
   //
   // 教训：这个文件是打包产物，改它的成本远高于收益。要改就在我们自己的
   // lib/ 里改（那部分有测试覆盖），不要动 vendor。
+  //
+  // 唯一例外：13 渠道完整版（本仓库 0b24eba 基线）早于上游 32681a8 的
+  // trae-cooldown-table，4011 软限流会被写成 1 小时冷却，导致 5 个账号连续
+  // 被限后整个渠道不可用。这里 backport 了上游的 soft-rate 60s 冷却。
   const PACK = fs.readFileSync(path.join(process.cwd(), 'vendor', 'channel-pack', 'pack.js'), 'utf8')
 
   const mine = [
@@ -872,9 +876,16 @@ test('pack.js 未加 TRAE 补丁（保持上游原样）', () => {
     assert.doesNotMatch(PACK, pattern, `不应再有 ${label}（应保持上游原版）`)
   }
 
-  // 原版的关键值
+  // 原版的关键值保持不变
   assert.match(PACK, /var TRAE_MAX_ROTATE = 3;/, 'TRAE_MAX_ROTATE 应保持原版的 3')
-  assert.match(PACK, /var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;/, '限流窗口应保持原版的 1 小时常量')
+  assert.match(PACK, /var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;/, '1 小时常量应保留')
+
+  // 唯一 backport：soft-rate 60s
+  assert.match(PACK, /var TRAE_SOFT_RATE_FALLBACK_MS = 6e4;/, '必须有 soft-rate 的 60 秒冷却常量')
+  assert.match(PACK, /lastKind === "soft-rate" \? TRAE_SOFT_RATE_FALLBACK_MS : TRAE_RATE_LIMIT_FALLBACK_MS/,
+    '非流式换号时 soft-rate 要走 60 秒')
+  assert.match(PACK, /\/4011\/\.test\(String\(error\.message\)\) \? TRAE_SOFT_RATE_FALLBACK_MS : TRAE_RATE_LIMIT_FALLBACK_MS/,
+    '流式换号时 4011 要走 60 秒')
 })
 
 test('pack.js 不含 Gemini OAuth 密钥（GitHub push protection 会拦截）', () => {
